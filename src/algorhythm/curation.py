@@ -52,6 +52,7 @@ CHRISTIAN = ("christian", "christian pop", "contemporary christian", "christian 
              "christian rap", "christian and gospel", "christian gospel", "gospel", "worship")
 GENRE_FAMILIES = {"house": HOUSE, "christian": CHRISTIAN}
 BROAD_GENRES = frozenset(("dance", "electronic", "music", "various", "unknown"))
+TEMPO_DRIFT_ALLOWANCE = 4.0
 
 
 def genre_label(value):
@@ -151,10 +152,9 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                                             for seconds in prepared_openers.values()):
         raise ValueError("Prepared openers need positive integer lead windows.")
     anchor = normalized(brief.artist)
-    related = {normalized(name) for _, name in radio.related_artists}
-    radio_refs = {track.ref for track in radio.recordings} if timedelta(0) <= as_of - radio.observed_at <= timedelta(days=7) else set()
-    if not radio_refs:
-        related.clear()
+    radio_is_fresh = timedelta(0) <= as_of - radio.observed_at <= timedelta(days=7)
+    related = {normalized(name) for _, name in radio.related_artists} if radio_is_fresh else set()
+    radio_refs = {track.ref for track in radio.recordings} if radio_is_fresh else set()
     listen_counts = dict(radio.listen_counts)
     chart_ranks = {}
     active = {}
@@ -217,6 +217,27 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     previous = selected[-1].recording if selected else None
     offset = selected[-1].offset_seconds + selected[-1].proposed_lead_seconds if selected else 0
     pairs = stem_evidence or {}
+    last_known_bpm = None
+    pulse_reference = direction.target_bpm
+    tempo_total = tempo_duration = 0
+
+    def observe_tempo(track, lead):
+        nonlocal last_known_bpm, pulse_reference, tempo_total, tempo_duration
+        if valid_bpm(track.bpm):
+            if not valid_bpm(pulse_reference):
+                pulse_reference = track.bpm
+            _, _, factor = tempo_fit(pulse_reference, track.bpm)
+            last_known_bpm = track.bpm
+            tempo_total += track.bpm * factor * lead
+            tempo_duration += lead
+
+    for row in selected:
+        observe_tempo(row.recording, row.proposed_lead_seconds)
+
+    def set_tempo():
+        if valid_bpm(direction.target_bpm):
+            return direction.target_bpm
+        return tempo_total / tempo_duration if tempo_duration else None
 
     def ranking(track):
         evidence = []
@@ -244,15 +265,22 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if percentile is not None:
             score += .75 * percentile / 100
             evidence.append(f"source popularity percentile {percentile:.1f}")
-        tempo = previous.bpm if previous and previous.bpm is not None else direction.target_bpm
-        fit = tempo_fit(tempo, track.bpm)
+        center = set_tempo()
+        fit = tempo_fit(last_known_bpm or center, track.bpm)
         if fit:
             _, gap, factor = fit
             score += max(-6, 2 - gap * .75) - (.5 if factor != 1 else 0)
-            if factor == 1:
-                evidence.append(f"{gap:.2f}% tempo adjustment from catalog BPM")
-            else:
+            if previous and not valid_bpm(previous.bpm) and last_known_bpm is not None:
+                evidence.append(f"{gap:.2f}% from last known set tempo, outgoing BPM unavailable")
+            elif factor != 1:
                 evidence.append(f"{gap:.2f}% tempo adjustment at {factor:g}× pulse, grid unverified")
+            else:
+                evidence.append(f"{gap:.2f}% tempo adjustment from catalog BPM")
+        if previous and (center_fit := tempo_fit(center, track.bpm)):
+            _, gap, _ = center_fit
+            if gap > TEMPO_DRIFT_ALLOWANCE:
+                score -= min(5, (gap - TEMPO_DRIFT_ALLOWANCE) * .8)
+                evidence.append(f"{gap:.2f}% from the set's reference tempo")
         harmonic = harmonic_fit(previous.camelot, track.camelot) if previous else None
         if harmonic and harmonic != "outside-basic-neighbors":
             score += 1.5 if harmonic == "same-key" else 1.25
@@ -274,13 +302,14 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if not considered:
             break
         # Use chart-only leads after candidates with known catalog tempo.
+        tempo_is_known = set_tempo() is not None
         track = min(considered, key=lambda candidate: (
-            direction.target_bpm is not None and tempo_fit(direction.target_bpm, candidate.bpm) is None,
+            tempo_is_known and not valid_bpm(candidate.bpm),
             -ranking(candidate)[0], candidate.ref,
         ))
         lead = min(brief.lead_seconds, brief.duration_seconds - offset)
         reasons = ranking(track)[1]
-        if direction.target_bpm is not None and tempo_fit(direction.target_bpm, track.bpm) is None:
+        if tempo_is_known and not valid_bpm(track.bpm):
             reasons += ("tempo evidence unavailable",)
         if previous is None and prepared_openers is not None:
             lead = min(lead, prepared_openers[track.ref])
@@ -288,6 +317,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if track.duration_seconds is not None:
             lead = min(lead, int(track.duration_seconds))
         selected.append(Selection(track, offset, lead, reasons, pairs.get((previous.ref, track.ref)) if previous else None))
+        observe_tempo(track, lead)
         offset += lead
         counts.update(track.credits)
         eligible = [candidate for candidate in eligible if song_key(candidate) != song_key(track)]

@@ -6,7 +6,7 @@ import unittest
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 from algorhythm.checkpoint import read_checkpoint, write_checkpoint
-from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction, song_key, tempo_fit
+from algorhythm.curation import Selection, SetBrief, SetDirection, SetProposal, curate, harmonic_fit, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.federation import FederatedCatalog
 from algorhythm.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
@@ -359,6 +359,50 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(factor, 2)
         self.assertEqual(tempo_fit(120, 122)[2], 1)
         self.assertIsNone(tempo_fit(None, 122))
+
+    def test_full_set_tempo_prevents_stepwise_drift_even_with_half_time_tracks(self):
+        earlier = (song("one", "Seed", bpm=120), song("two", "Other", bpm=60))
+        tail = song("tail", "Third", bpm=128)
+        steady = song("steady", "Fourth", bpm=122)
+        faster = song("faster", "Fifth", bpm=132)
+        brief = SetBrief("Seed", 600, 150, ("house",))
+        direction = SetDirection("requested", brief.genres, None)
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (), ())
+        short = SetProposal(brief, (Selection(tail, 0, 150, ()),), 450, direction)
+        history = tuple(Selection(track, index * 150, 150, ()) for index, track in enumerate((*earlier, tail)))
+        full = SetProposal(brief, history, 150, direction)
+
+        def next_track(prefix):
+            return curate(brief, as_of=NOW, radio=radio, candidates=(steady, faster), prefix=prefix,
+                          max_new_tracks=1).selections[-1].recording
+
+        self.assertEqual(next_track(short), faster)
+        self.assertEqual(next_track(full), steady)
+
+    def test_last_known_tempo_survives_an_unknown_outgoing_track(self):
+        opening = song("opening", "Seed", bpm=124)
+        unknown = song("unknown", "Neighbor", bpm=None)
+        off_tempo = song("a", "Other", bpm=96)
+        close = song("z", "Fourth", bpm=125)
+        brief = SetBrief("Seed", 450, 150, ("house",))
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opening, unknown), ())
+        prefix = curate(brief, as_of=NOW, radio=radio, max_new_tracks=2)
+        final = curate(brief, as_of=NOW, radio=radio, candidates=(off_tempo, close), prefix=prefix)
+        self.assertEqual(final.selections[:2], prefix.selections)
+        self.assertEqual(final.selections[-1].recording, close)
+        self.assertTrue(any("outgoing BPM unavailable" in reason for reason in final.selections[-1].reasons))
+
+    def test_fresh_artist_relationships_work_without_radio_recordings(self):
+        opening = song("opening", "Seed")
+        unrelated = song("a", "Unknown")
+        neighbor = song("z", "Neighbor")
+        brief = SetBrief("Seed", 300, 150, ("house",))
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (), (("neighbor-id", "Neighbor"),))
+        candidates = opening, unrelated, neighbor
+        fresh = curate(brief, as_of=NOW, radio=radio, candidates=candidates)
+        stale = curate(brief, as_of=NOW + timedelta(days=8), radio=radio, candidates=candidates)
+        self.assertEqual(fresh.selections[-1].recording, neighbor)
+        self.assertEqual(stale.selections[-1].recording, unrelated)
 
     def test_independent_scorecard_measures_drift_and_rejects_a_gap(self):
         first = song("first", "Seed", "house", 120)
