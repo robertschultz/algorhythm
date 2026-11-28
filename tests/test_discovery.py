@@ -3,7 +3,7 @@ from dataclasses import asdict
 import unittest
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
-from algorhythm.curation import SetBrief, curate, song_key
+from algorhythm.curation import SetBrief, curate, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.sources import ItunesDance, resolve_artist
 
@@ -17,6 +17,26 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_christian_genre_inference_groups_aliases_without_house_or_christmas(self):
+        a = song("a", "Seed", "Christian", 120)
+        b = song("b", "Seed", "Christian Pop", 120)
+        gospel = song("gospel", "Other", "Christian & Gospel", 120)
+        house = song("house", "Other", "House", 120)
+        holiday = song("holiday", "Seed", "Christmas", 120)
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (a, b, gospel, house, holiday), ())
+        plan = curate(SetBrief("Seed", 450, 150), as_of=NOW, radio=radio)
+        self.assertEqual(plan.direction.basis, "artist-catalog")
+        self.assertEqual({row.recording.ref for row in plan.selections}, {a.ref, b.ref, gospel.ref})
+        self.assertEqual(plan.unfilled_seconds, 0)
+
+    def test_tempo_fit_labels_half_or_double_pulse_without_claiming_alignment(self):
+        raw, adjusted, factor = tempo_fit(152, 78)
+        self.assertGreater(raw, 90)
+        self.assertLess(adjusted, 3)
+        self.assertEqual(factor, 2)
+        self.assertEqual(tempo_fit(120, 122)[2], 1)
+        self.assertIsNone(tempo_fit(None, 122))
+
     def test_independent_scorecard_measures_drift_and_rejects_a_gap(self):
         first = song("first", "Seed", "house", 120)
         second = song("second", "Other", "Pop", 150)

@@ -46,7 +46,25 @@ class SetProposal:
 
 
 HOUSE = ("house", "deep house", "tech house")
+CHRISTIAN = ("christian", "christian pop", "contemporary christian", "christian hip hop",
+             "christian rap", "christian and gospel", "christian gospel", "gospel", "worship")
+GENRE_FAMILIES = {"house": HOUSE, "christian": CHRISTIAN}
 BROAD_GENRES = frozenset(("dance", "electronic", "music", "various", "unknown"))
+
+
+def genre_label(value):
+    return normalized(value.replace("&", " and "))
+
+
+def tempo_fit(reference, incoming):
+    """Compare plausible pulse rates; actual beat grids still require verification."""
+    if any(type(value) not in (int, float) or not isfinite(value) or not 40 <= value <= 300
+           for value in (reference, incoming)):
+        return None
+    raw = abs(reference / incoming - 1) * 100
+    gap, factor = min((abs(reference / (incoming * factor) - 1) * 100, factor)
+                      for factor in (1, .5, 2))
+    return raw, gap, factor
 
 
 def song_key(track):
@@ -69,10 +87,10 @@ def infer_direction(brief, tracks):
         if artist not in track.credits or mixed_cut(track):
             continue
         for label in track.genres:
-            genre = normalized(label)
+            genre = genre_label(label)
             if not genre or genre in BROAD_GENRES:
                 continue
-            family = "house" if genre in HOUSE else genre
+            family = next((name for name, labels in GENRE_FAMILIES.items() if genre in labels), genre)
             families.setdefault(family, {}).setdefault(song_key(track), track)
     rankings = sorted(families, key=lambda genre: (-len(families[genre]), genre))
     if rankings:
@@ -80,7 +98,7 @@ def infer_direction(brief, tracks):
         evidence = list(families[best].values())
         alternatives = sum(len(families[genre]) for genre in rankings[1:])
         if len(evidence) >= 2 and len(evidence) >= 2 * alternatives:
-            genres = HOUSE if best == "house" else (best,)
+            genres = GENRE_FAMILIES.get(best, (best,))
             tempos = [track.bpm for track in evidence
                       if track.bpm is not None and isfinite(track.bpm) and 40 <= track.bpm <= 220]
             bpm = brief.target_bpm if brief.target_bpm is not None else (
@@ -127,11 +145,11 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     released = [track for track in pool.values()
                 if not track.released_on or track.released_on <= as_of.date()]
     direction = infer_direction(brief, released)
-    genres = {normalized(genre) for genre in direction.genres}
+    genres = {genre_label(genre) for genre in direction.genres}
     eligible = []
     for track in released:
         affiliation = track.credits & related
-        track_genres = {normalized(genre) for genre in track.genres}
+        track_genres = {genre_label(genre) for genre in track.genres}
         if mixed_cut(track):
             continue
         if direction.basis == "unresolved" and anchor not in track.credits:
@@ -165,7 +183,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             if count := listen_counts.get(track.recording_id):
                 score += min(2.5, log1p(count) / 6)
                 evidence.append(f"{count:,} listens in the artist-radio snapshot")
-        if genres & {normalized(value) for value in track.genres}:
+        if genres & {genre_label(value) for value in track.genres}:
             score += 2
             evidence.append("catalog genre matches brief")
         if chart_ranks.get(track.ref):
@@ -173,11 +191,14 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             score += 2 * (101 - rank) / 100
             evidence.append(f"rank {rank} on {chart}")
         tempo = previous.bpm if previous and previous.bpm is not None else direction.target_bpm
-        if (tempo is not None and track.bpm is not None
-                and isfinite(tempo) and isfinite(track.bpm)):
-            gap = abs(track.bpm - tempo)
-            score += max(-3, 2 - gap * .5)
-            evidence.append(f"{gap:g} BPM from the tempo reference")
+        fit = tempo_fit(tempo, track.bpm)
+        if fit:
+            _, gap, factor = fit
+            score += max(-6, 2 - gap * .75) - (.5 if factor != 1 else 0)
+            if factor == 1:
+                evidence.append(f"{gap:.2f}% tempo adjustment from catalog BPM")
+            else:
+                evidence.append(f"{gap:.2f}% tempo adjustment at {factor:g}× pulse, grid unverified")
         score -= max((counts[name] for name in track.credits), default=0) * 1.5
         if previous and previous.credits & track.credits:
             score -= 3

@@ -4,7 +4,7 @@ from collections import Counter
 from math import isfinite
 
 from algorhythm.catalog import Recording, normalized
-from algorhythm.curation import mixed_cut, song_key
+from algorhythm.curation import genre_label, mixed_cut, song_key, tempo_fit
 
 
 def known_bpm(track):
@@ -25,7 +25,7 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
     picks = proposal["selections"]
     if not isinstance(picks, list):
         raise ValueError("The proposal must include an ordered selections array.")
-    expected = {normalized(label) for label in expected_genres if normalized(label)}
+    expected = {genre_label(label) for label in expected_genres if genre_label(label)}
     anchor = normalized(brief["artist"])
     genre_times = Counter()
     artists = Counter()
@@ -51,7 +51,7 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
         songs[song_key(track)] += 1
         artists.update(track.credits)
         mixed_cuts += bool(mixed_cut(track))
-        tags = {normalized(tag) for tag in track.genres if normalized(tag)}
+        tags = {genre_label(tag) for tag in track.genres if genre_label(tag)}
         if expected:
             category = "unknown" if not tags else "in_brief" if expected & tags else "outside_brief"
             genre_times[category] += lead
@@ -59,10 +59,8 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
         unknown_tempo += bpm is None
         if previous:
             adjacent_repeats += bool(track.credits & previous.credits)
-            prior_bpm = known_bpm(previous)
-            if bpm is not None and prior_bpm is not None:
-                gap = abs(prior_bpm / bpm - 1) * 100
-                tempo_jumps.append(gap)
+            if fit := tempo_fit(known_bpm(previous), bpm):
+                tempo_jumps.append(fit)
         previous = track
     unfilled = proposal["unfilled_seconds"]
     if type(unfilled) is not int or unfilled != target - offset:
@@ -92,8 +90,12 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
         "tempo": {
             "tracks_without_known_bpm": unknown_tempo,
             "pairs_with_known_bpm": len(tempo_jumps),
-            "max_incoming_adjustment_percent": round(max(tempo_jumps), 2) if tempo_jumps else None,
-            "pairs_over_tolerance": sum(gap > tempo_tolerance_percent for gap in tempo_jumps) if tempo_jumps else None,
+            "max_incoming_adjustment_percent": round(max(row[0] for row in tempo_jumps), 2) if tempo_jumps else None,
+            "pairs_over_tolerance": sum(raw > tempo_tolerance_percent for raw, _, _ in tempo_jumps) if tempo_jumps else None,
+            "possible_half_or_double_pulse_pairs": sum(factor != 1 for _, _, factor in tempo_jumps),
+            "pairs_over_tolerance_after_pulse_check": (
+                sum(gap > tempo_tolerance_percent for _, gap, _ in tempo_jumps) if tempo_jumps else None
+            ),
             "tolerance_percent": tempo_tolerance_percent,
         },
     }
