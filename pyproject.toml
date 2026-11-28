@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "algorhythm-discovery"
+name = "hyphy-curator"
 version = "0.1.0"
 description = "Music discovery and evidence-based DJ curation"
 readme = "README.md"
@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-algorhythm = "algorhythm.cli:main"
+hyphy-curator = "hyphy_curator.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

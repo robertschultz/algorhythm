@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from algorhythm.catalog import Recording
+from hyphy_curator.catalog import Recording
 
 NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
 SEED_ID = "9b8548a9-5991-42a9-ba96-fe83bd238b7a"

@@ -8,8 +8,8 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording, normalized, recording_from_json
-from algorhythm.federation import FederatedCatalog
+from hyphy_curator.catalog import ArtistRadio, Chart, ChartEntry, Recording, normalized, recording_from_json
+from hyphy_curator.federation import FederatedCatalog
 
 ITUNES_DANCE = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=17/json"
 ITUNES_CHRISTIAN = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=22/json"
@@ -20,7 +20,7 @@ MBID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 
 
 def get_json(url):
-    req = Request(url, headers={"User-Agent": "Algorhythm/0.1 (https://github.com/robertschultz/algorhythm)",
+    req = Request(url, headers={"User-Agent": "hyphy-curator/0.1 (https://github.com/robertschultz/hyphy-curator)",
                                 "Accept": "application/json"})
     with urlopen(req, timeout=10) as response:
         data = response.read(1_000_001)

@@ -7,8 +7,8 @@ from math import isfinite, log1p
 import re
 from statistics import median
 
-from algorhythm.catalog import ArtistRadio, Chart, Recording, normalized
-from algorhythm.transition_evidence import StemFit
+from hyphy_curator.catalog import ArtistRadio, Chart, Recording, normalized
+from hyphy_curator.transition_evidence import StemFit
 
 
 @dataclass(frozen=True)

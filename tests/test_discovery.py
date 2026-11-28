@@ -4,13 +4,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
-from algorhythm.checkpoint import read_checkpoint, write_checkpoint
-from algorhythm.curation import Selection, SetBrief, SetDirection, SetProposal, curate, harmonic_fit, infer_direction, song_key, tempo_fit
-from algorhythm.federation import FederatedCatalog
-from algorhythm.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
-from algorhythm.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
-from algorhythm.transition_evidence import StemFit, read_stem_evidence
+from hyphy_curator.catalog import ArtistRadio, Chart, ChartEntry, Recording
+from hyphy_curator.checkpoint import read_checkpoint, write_checkpoint
+from hyphy_curator.curation import Selection, SetBrief, SetDirection, SetProposal, curate, harmonic_fit, infer_direction, song_key, tempo_fit
+from hyphy_curator.federation import FederatedCatalog
+from hyphy_curator.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
+from hyphy_curator.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
+from hyphy_curator.transition_evidence import StemFit, read_stem_evidence
 
 from catalog_fixtures import NOW, SEED_ID, song
 

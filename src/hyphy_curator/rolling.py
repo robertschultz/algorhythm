@@ -4,9 +4,9 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
-from algorhythm.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
-from algorhythm.curation import SetBrief, SetProposal, curate, genre_label, mixed_cut
-from algorhythm.transition_evidence import StemFit
+from hyphy_curator.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
+from hyphy_curator.curation import SetBrief, SetProposal, curate, genre_label, mixed_cut
+from hyphy_curator.transition_evidence import StemFit
 
 GENRE_REFRESH_INTERVAL = timedelta(minutes=2)
 CATALOG_RETRY_INTERVAL = timedelta(seconds=30)

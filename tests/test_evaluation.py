@@ -1,9 +1,9 @@
 from dataclasses import asdict
 import unittest
 
-from algorhythm.catalog import ArtistRadio
-from algorhythm.curation import Selection, SetBrief, SetDirection, SetProposal, curate
-from algorhythm.evaluation import compare_proposals, evaluate_proposal
+from hyphy_curator.catalog import ArtistRadio
+from hyphy_curator.curation import Selection, SetBrief, SetDirection, SetProposal, curate
+from hyphy_curator.evaluation import compare_proposals, evaluate_proposal
 
 from catalog_fixtures import NOW, SEED_ID, song
 
