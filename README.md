@@ -1,0 +1,26 @@
+# Algorhythm
+
+Algorhythm discovers music and curates DJ sets. Give it an artist or musical brief and it proposes an opener and a sequence of related recordings, with the evidence behind each selection.
+
+- **Catalog adapters** return stable provider references, exact version metadata when available, and source links.
+- **Charts** retain their own genre, market, observation date, and rank. Apple Music's most-played chart and the iTunes Store Dance chart are separate signals.
+- **Relationships** carry listening-based suggestions from ListenBrainz. Documented credits, remix links, and audio similarity can be added as separate evidence.
+- **Curation** uses artist relevance, genre, chart rank, available tempo, and repeat penalties. The reference planner reports how much of the requested duration it can propose.
+
+Afterhours can resolve the proposed recordings against its playback providers and prepare transitions. Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
+
+## Run locally
+
+Python 3.11 or later is required.
+
+```sh
+python -m pip install .
+algorhythm chart itunes-dance
+algorhythm artist-radio "Dom Dolla" --artist-id 9b8548a9-5991-42a9-ba96-fe83bd238b7a
+algorhythm plan "play Dom Dolla" --hours 2
+python -m unittest discover -s tests -v
+```
+
+Use `--artist-id` when you already know the MusicBrainz identity. For a style-constrained plan, pass `--catalog` with a JSON array of `Recording` fields, one or more `--genre` values, and optionally `--target-bpm`. Tracks require explicit matching catalog tags in a style-constrained plan. Artist radio can surface cross-genre tracks, so a broad artist-only plan should be reviewed before playback.
+
+The first version supports two public Apple chart feeds and ListenBrainz artist radio. Beatport and Traxsource chart adapters, additional musical features, and benchmark data can use the same catalog contracts. This repository contains source and synthetic tests. Provider responses and listening evidence are gathered separately.

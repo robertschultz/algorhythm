@@ -1,0 +1,125 @@
+"""Public Apple chart and ListenBrainz artist-radio adapters."""
+
+from datetime import date, datetime
+import json
+import re
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
+
+ITUNES_DANCE = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=17/json"
+APPLE_TOP = "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/25/songs.json"
+LISTENBRAINZ = "https://api.listenbrainz.org/1/"
+MUSICBRAINZ_ARTISTS = "https://musicbrainz.org/ws/2/artist"
+MBID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+
+
+def get_json(url):
+    req = Request(url, headers={"User-Agent": "Algorhythm/0.1 (https://github.com/robertschultz/algorhythm)",
+                                "Accept": "application/json"})
+    with urlopen(req, timeout=10) as response:
+        data = response.read(1_000_001)
+    if len(data) > 1_000_000:
+        raise ValueError("Metadata response exceeded one megabyte.")
+    return json.loads(data)
+
+
+def credits(value):
+    return tuple(name.strip() for name in re.split(r",|\s+(?:&|feat\.?|ft\.?)\s+", value, flags=re.I)
+                 if name.strip())
+
+
+def release_date(value):
+    return date.fromisoformat(value[:10]) if value else None
+
+
+def resolve_artist(name, fetch=get_json):
+    from algorhythm.catalog import normalized
+
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    url = MUSICBRAINZ_ARTISTS + "?" + urlencode({"query": f'artist:"{escaped}"', "fmt":"json", "limit":10})
+    ids = {row.get("id") for row in fetch(url).get("artists", [])
+           if normalized(row.get("name") or "") == normalized(name)}
+    if len(ids) != 1 or not MBID.fullmatch(str(next(iter(ids)))):
+        raise ValueError("Artist name is ambiguous or unknown. Supply an exact MusicBrainz artist ID.")
+    return ids.pop()
+
+
+class ItunesDance:
+    def __init__(self, fetch=get_json):
+        self.fetch = fetch
+
+    def chart(self, observed_at):
+        feed = self.fetch(ITUNES_DANCE)["feed"]
+        entries = tuple(ChartEntry(rank, Recording(
+            "itunes-store", row["id"]["attributes"]["im:id"], row["im:name"]["label"],
+            credits(row["im:artist"]["label"]), row["id"]["label"], ("dance",),
+            released_on=release_date(row.get("im:releaseDate", {}).get("label")),
+        )) for rank, row in enumerate(feed["entry"][:50], 1))
+        published = datetime.fromisoformat(feed["updated"]["label"])
+        return Chart("itunes-store", "Top Dance Songs", "dance", "US", observed_at, ITUNES_DANCE, entries, published)
+
+
+class AppleMostPlayed:
+    def __init__(self, fetch=get_json):
+        self.fetch = fetch
+
+    def chart(self, observed_at):
+        feed = self.fetch(APPLE_TOP)["feed"]
+        entries = tuple(ChartEntry(rank, Recording(
+            "apple-music", row["id"], row["name"], credits(row["artistName"]), row["url"],
+            tuple(item["name"] for item in row.get("genres", [])),
+            released_on=release_date(row.get("releaseDate")),
+        )) for rank, row in enumerate(feed["results"][:25], 1))
+        published = datetime.fromisoformat(feed["updated"].replace("Z", "+00:00"))
+        return Chart("apple-music", "Most Played Songs", "all", "US", observed_at, APPLE_TOP, entries, published)
+
+
+class ListenBrainzRadio:
+    def __init__(self, fetch=get_json):
+        self.fetch = fetch
+
+    def radio(self, artist_id, artist, observed_at, *, mode="easy", near_popularity=55):
+        if not MBID.fullmatch(artist_id):
+            raise ValueError("Supply a valid MusicBrainz artist ID.")
+        url = LISTENBRAINZ + "lb-radio/artist/" + artist_id + "?" + urlencode({
+            "mode": mode, "max_similar_artists": 16, "max_recordings_per_artist": 4,
+            "pop_begin": near_popularity, "pop_end": 100,
+        })
+        result = self.fetch(url)
+        edges = {}
+        artists = {}
+        counts = {}
+        for group in result.values():
+            if not isinstance(group, list):
+                continue
+            for row in group:
+                track_id = row.get("recording_mbid", "")
+                neighbor_id = row.get("similar_artist_mbid", "")
+                name = row.get("similar_artist_name")
+                if not MBID.fullmatch(track_id) or not MBID.fullmatch(neighbor_id):
+                    continue
+                edges.setdefault(track_id, neighbor_id)
+                count = row.get("total_listen_count")
+                if type(count) is int and count >= 0:
+                    counts[track_id] = max(counts.get(track_id, 0), count)
+                if neighbor_id != artist_id and name:
+                    artists.setdefault(neighbor_id, name)
+        ids = list(edges)[:64]
+        metadata = self.fetch(LISTENBRAINZ + "metadata/recording/?" + urlencode({
+            "recording_mbids": ",".join(ids), "inc": "artist release",
+        })) if ids else {}
+        recordings = []
+        for track_id in ids:
+            row = metadata.get(track_id) or {}
+            title = (row.get("recording") or {}).get("name")
+            name = (row.get("artist") or {}).get("name")
+            if title and name:
+                recordings.append(Recording(
+                    "musicbrainz", track_id, title, credits(name),
+                    "https://musicbrainz.org/recording/" + track_id,
+                ))
+        return ArtistRadio(artist_id, artist, observed_at, url, tuple(recordings), tuple(artists.items()),
+                           tuple((track.recording_id, counts[track.recording_id])
+                                 for track in recordings if track.recording_id in counts))

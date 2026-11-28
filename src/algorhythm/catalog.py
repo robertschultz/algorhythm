@@ -1,0 +1,71 @@
+"""Catalog references, observations, and independent source contracts."""
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Protocol
+import re
+import unicodedata
+
+
+def normalized(value: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold()))
+
+
+@dataclass(frozen=True)
+class Recording:
+    source: str
+    recording_id: str
+    title: str
+    artists: tuple[str, ...]
+    source_url: str
+    genres: tuple[str, ...] = ()
+    bpm: float | None = None
+    energy: float | None = None
+    version: str | None = None
+    released_on: date | None = None
+    duration_seconds: float | None = None
+
+    @property
+    def ref(self) -> tuple[str, str]:
+        return self.source, self.recording_id
+
+    @property
+    def credits(self) -> frozenset[str]:
+        return frozenset(normalized(name) for name in self.artists)
+
+
+@dataclass(frozen=True)
+class ChartEntry:
+    rank: int
+    recording: Recording
+
+
+@dataclass(frozen=True)
+class Chart:
+    source: str
+    name: str
+    genre: str
+    market: str
+    observed_at: datetime
+    source_url: str
+    entries: tuple[ChartEntry, ...]
+    published_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ArtistRadio:
+    artist_id: str
+    artist: str
+    observed_at: datetime
+    source_url: str
+    recordings: tuple[Recording, ...]
+    related_artists: tuple[tuple[str, str], ...]
+    listen_counts: tuple[tuple[str, int], ...] = ()
+
+
+class ChartSource(Protocol):
+    def chart(self, observed_at: datetime) -> Chart: ...
+
+
+class ArtistDiscoverySource(Protocol):
+    def radio(self, artist_id: str, artist: str, observed_at: datetime) -> ArtistRadio: ...

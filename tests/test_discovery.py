@@ -1,0 +1,69 @@
+from datetime import date, datetime, timedelta, timezone
+import unittest
+
+from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
+from algorhythm.curation import SetBrief, curate, song_key
+from algorhythm.sources import ItunesDance, resolve_artist
+
+NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
+SEED_ID = "9b8548a9-5991-42a9-ba96-fe83bd238b7a"
+
+
+def song(track_id, artist, genre="house", bpm=124, **kwargs):
+    return Recording("fixture", track_id, "Track " + track_id, (artist,),
+                     "https://example.com/track/" + track_id, (genre,), bpm, **kwargs)
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_alternate_mix_is_distinct_catalog_metadata_but_same_set_song(self):
+        a = song("a", "Seed")
+        b = Recording(a.source, "b", a.title + " (Extended Mix)", a.artists, a.source_url,
+                      a.genres, a.bpm, version="Extended Mix")
+        self.assertNotEqual(a.ref, b.ref)
+        self.assertEqual(song_key(a), song_key(b))
+
+    def test_artist_opening_and_diverse_related_queue(self):
+        low = song("low", "Seed")
+        popular = song("popular", "Seed")
+        neighbor = song("neighbor", "Other")
+        prerelease = song("future", "Other", released_on=date(2026, 12, 1))
+        mismatch = song("mismatch", "Other", "rock")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio",
+                           (low, popular, neighbor, prerelease, mismatch), (("other-id", "Other"),),
+                           (("popular", 200_000), ("low", 30)))
+        brief = SetBrief("Seed", 400, 150, ("house",), 124)
+        plan = curate(brief, as_of=NOW, radio=radio)
+        self.assertEqual([item.recording.recording_id for item in plan.selections], ["popular", "neighbor", "low"])
+        self.assertEqual([item.offset_seconds for item in plan.selections], [0, 150, 300])
+        self.assertEqual(plan.unfilled_seconds, 0)
+
+    def test_stale_chart_does_not_supply_popularity_or_candidates(self):
+        opening = song("opening", "Seed")
+        neighbor = song("neighbor", "Other")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opening,), ())
+        stale = Chart("fixture", "House", "house", "US", NOW, "https://example.com/chart",
+                      (ChartEntry(1, neighbor),), NOW - timedelta(days=20))
+        brief = SetBrief("Seed", 300, 150, ("house",))
+        plan = curate(brief, as_of=NOW, radio=radio, charts=(stale,))
+        self.assertEqual([item.recording.recording_id for item in plan.selections], ["opening"])
+        self.assertEqual(plan.unfilled_seconds, 150)
+
+    def test_itunes_keeps_exact_reference_and_published_date(self):
+        chart = ItunesDance(lambda _: {"feed": {
+            "updated": {"label": "2026-11-28T09:04:39-07:00"},
+            "entry": [{
+                "im:name": {"label": "Sample"}, "im:artist": {"label": "A, B"},
+                "id": {"label": "https://example.com/song", "attributes":{"im:id": "42"}},
+                "im:releaseDate": {"label": "2026-11-01T09:00:00-07:00"},
+            }],
+        }}).chart(NOW)
+        self.assertEqual(chart.entries[0].recording.ref, ("itunes-store", "42"))
+        self.assertEqual(chart.entries[0].recording.artists, ("A", "B"))
+        self.assertEqual(chart.published_at.hour, 9)
+        self.assertEqual(chart.observed_at, NOW)
+
+    def test_name_lookup_requires_an_unambiguous_exact_artist(self):
+        exact = {"id": SEED_ID, "name": "Dom Dolla"}
+        self.assertEqual(resolve_artist("dom dolla", lambda _: {"artists":[exact]}), SEED_ID)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            resolve_artist("Dom Dolla", lambda _: {"artists":[exact, {**exact, "id":"different"}]})

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "algorhythm-discovery"
+version = "0.1.0"
+description = "Music discovery and evidence-based DJ curation"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+algorhythm = "algorhythm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

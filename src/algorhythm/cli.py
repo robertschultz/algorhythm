@@ -1,0 +1,62 @@
+"""Command-line inspection of chart and curation evidence."""
+
+import argparse
+from dataclasses import asdict
+from datetime import date, datetime, timezone
+import json
+from pathlib import Path
+from urllib.error import URLError
+
+from algorhythm.catalog import Recording
+from algorhythm.curation import SetBrief, curate
+from algorhythm.sources import AppleMostPlayed, ItunesDance, ListenBrainzRadio, resolve_artist
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="algorhythm", description=__doc__)
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    chart = subcommands.add_parser("chart")
+    chart.add_argument("source", choices=("apple-music", "itunes-dance"))
+    radio = subcommands.add_parser("artist-radio")
+    plan = subcommands.add_parser("plan")
+    for command in (radio, plan):
+        command.add_argument("artist")
+        command.add_argument("--artist-id", help="Use an already resolved MusicBrainz artist identifier")
+    plan.add_argument("--hours", type=float, default=2)
+    plan.add_argument("--lead-seconds", type=int, default=150)
+    plan.add_argument("--genre", action="append", default=[])
+    plan.add_argument("--target-bpm", type=float)
+    plan.add_argument("--chart", action="append", choices=("apple-music", "itunes-dance"), default=[])
+    plan.add_argument("--catalog", type=Path, help="JSON array of normalized recording metadata")
+    now = datetime.now(timezone.utc)
+    args = parser.parse_args()
+    chart_adapters = {"apple-music": AppleMostPlayed, "itunes-dance": ItunesDance}
+    try:
+        if args.command == "chart":
+            output = chart_adapters[args.source]().chart(now)
+        else:
+            artist = args.artist.strip()
+            if artist.casefold().startswith("play "):
+                artist = artist[5:].strip()
+            artist_id = args.artist_id or resolve_artist(artist)
+            radio = ListenBrainzRadio().radio(artist_id, artist, now)
+            if args.command == "artist-radio":
+                output = radio
+            else:
+                charts = tuple(chart_adapters[name]().chart(now) for name in dict.fromkeys(args.chart))
+                brief = SetBrief(artist, int(args.hours * 3600), args.lead_seconds, tuple(args.genre), args.target_bpm)
+                candidates = ()
+                if args.catalog:
+                    fields = json.loads(args.catalog.read_bytes())
+                    candidates = tuple(Recording(**{**row,
+                        "artists": tuple(row["artists"]), "genres": tuple(row.get("genres", ())),
+                        "released_on": date.fromisoformat(row["released_on"]) if row.get("released_on") else None,
+                    }) for row in fields)
+                output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates)
+    except (OSError, URLError, TimeoutError, KeyError, TypeError, ValueError) as exc:
+        parser.exit(2, f"Algorhythm: {exc}\n")
+    print(json.dumps(asdict(output), indent=2, default=lambda value: value.isoformat(), allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
