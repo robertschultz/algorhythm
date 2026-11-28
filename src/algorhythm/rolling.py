@@ -9,6 +9,7 @@ from algorhythm.curation import SetBrief, SetProposal, curate
 from algorhythm.transition_evidence import StemFit
 
 GENRE_REFRESH_INTERVAL = timedelta(minutes=2)
+CATALOG_RETRY_INTERVAL = timedelta(seconds=30)
 
 
 @dataclass
@@ -22,6 +23,7 @@ class RollingCurator:
     stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] = field(default_factory=dict)
     genre_pages: dict[str, int | None] = field(default_factory=dict)
     genre_refresh_after: dict[str, datetime] = field(default_factory=dict)
+    lookup_retry_after: dict[str, datetime] = field(default_factory=dict)
 
     def top_up(self, as_of: datetime, *, prefix: SetProposal | None = None, started_tracks: int = 0,
                refill_when_queued: int = 2, target_queued: int = 6, search_budget: int = 3,
@@ -69,6 +71,7 @@ class RollingCurator:
         seed_key = normalized(self.brief.artist)
         connected_names.setdefault(seed_key, self.brief.artist)
         needles = sorted(connected_names, key=lambda name: (
+            f"artist:{name}" in self.lookup_retry_after,
             bool(history) if name == seed_key else not bool(history),
             exposure[name],
         ))
@@ -79,8 +82,9 @@ class RollingCurator:
             genre_refresh = None
         genres = [
             genre for genre in draft.direction.genres
-            if self.genre_pages.get(genre, 0) is not None
-            or (genre_refresh and as_of >= self.genre_refresh_after.get(genre, as_of))
+            if as_of >= self.lookup_retry_after.get(f"genre:{genre}", as_of)
+            and (self.genre_pages.get(genre, 0) is not None
+                 or (genre_refresh and as_of >= self.genre_refresh_after.get(genre, as_of)))
         ] if genre_search else []
         artist_budget = search_budget - bool(genres and search_budget > 1 and history)
 
@@ -110,19 +114,25 @@ class RollingCurator:
         for key in needles:
             if len(attempts) >= artist_budget:
                 break
-            if not key or key in self.searched_artists:
+            retry_key = f"artist:{key}"
+            if not key or key in self.searched_artists or as_of < self.lookup_retry_after.get(retry_key, as_of):
                 continue
             artist = connected_names[key]
-            if retrieve({"artist":artist}, self.search.search_artist, artist) is not None:
-                self.searched_artists.add(key)
-                draft = plan()
-                if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
-                    return draft, tuple(attempts)
+            if retrieve({"artist":artist}, self.search.search_artist, artist) is None:
+                self.lookup_retry_after[retry_key] = as_of + CATALOG_RETRY_INTERVAL
+                continue
+            self.lookup_retry_after.pop(retry_key, None)
+            self.searched_artists.add(key)
+            draft = plan()
+            if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
+                return draft, tuple(attempts)
 
-        if genres and len(attempts) < search_budget:
-            genre = min(genres, key=lambda name: (
-                self.genre_pages.get(name, 0) is None, self.genre_pages.get(name, 0) or 0,
-            ))
+        for genre in sorted(genres, key=lambda name: (
+            f"genre:{name}" in self.lookup_retry_after,
+            self.genre_pages.get(name, 0) is None, self.genre_pages.get(name, 0) or 0,
+        )):
+            if len(attempts) >= search_budget:
+                break
             page = self.genre_pages.get(genre, 0)
             if page is None:
                 found = retrieve({"genre":genre,"page":0,"refresh":True}, genre_refresh, genre)
@@ -131,7 +141,13 @@ class RollingCurator:
                 page = 0
             else:
                 found = retrieve({"genre":genre,"page":page}, genre_search, genre, page=page)
-            if found is not None:
-                self.genre_pages[genre] = page + 1 if found else None
-                draft = plan()
+            retry_key = f"genre:{genre}"
+            if found is None:
+                self.lookup_retry_after[retry_key] = as_of + CATALOG_RETRY_INTERVAL
+                continue
+            self.lookup_retry_after.pop(retry_key, None)
+            self.genre_pages[genre] = page + 1 if found else None
+            draft = plan()
+            if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
+                break
         return draft, tuple(attempts)

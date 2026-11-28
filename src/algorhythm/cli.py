@@ -110,7 +110,7 @@ def main():
                         if args.checkpoint:
                             write_checkpoint(args.checkpoint, engine, output, started_tracks=started,
                                              searches=discovery_log)
-                        if len(output.selections) == before and not any(row["status"] == "searched" for row in attempts):
+                        if len(output.selections) == before and not attempts:
                             break
                 else:
                     output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,

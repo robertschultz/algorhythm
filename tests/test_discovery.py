@@ -9,7 +9,7 @@ from algorhythm.checkpoint import read_checkpoint, write_checkpoint
 from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.federation import FederatedCatalog
-from algorhythm.rolling import GENRE_REFRESH_INTERVAL, RollingCurator
+from algorhythm.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
 from algorhythm.transition_evidence import StemFit, read_stem_evidence
 
@@ -127,6 +127,45 @@ class DiscoveryTests(unittest.TestCase):
         result = search.search_artist("Seed", limit=2)
         self.assertEqual(result.recordings, (right,))
         self.assertEqual([row.status for row in result.receipts], ["unavailable", "searched"])
+
+    def test_genre_outage_does_not_block_other_genres_or_advance_failed_page(self):
+        calls = []
+        opening = song("opening", "Seed")
+        deep_house = song("deep", "Neighbor", genre="deep house")
+        house = song("house", "Neighbor Two")
+
+        class Search:
+            def search_genre(self, genre, *, limit, page):
+                calls.append((genre, page))
+                if genre == "house" and calls.count((genre, page)) == 1:
+                    raise OSError("Catalog timeout")
+                return (house,) if genre == "house" else (deep_house,) if page == 0 else ()
+
+        brief = SetBrief("Seed", 450, 150, ("house", "deep house"))
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opening,), ())
+        opener = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        runner = RollingCurator(brief, radio, Search(), searched_artists={"seed", "neighbor"})
+        held, failed = runner.refill(NOW, prefix=opener, max_new_tracks=1, search_budget=1)
+        self.assertEqual(held, opener)
+        self.assertEqual(failed[0]["status"], "provider-error")
+        self.assertNotIn("house", runner.genre_pages)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.json"
+            write_checkpoint(path, runner, held, started_tracks=1)
+            resumed, prefix, _, _ = read_checkpoint(path, Search())
+            second, fallback = resumed.refill(NOW, prefix=prefix, max_new_tracks=1, search_budget=1)
+            self.assertEqual(fallback[0]["genre"], "deep house")
+            self.assertEqual(second.selections[-1].recording, deep_house)
+            later = NOW + CATALOG_RETRY_INTERVAL
+            still_second, _ = resumed.refill(later, prefix=second, max_new_tracks=1, search_budget=1)
+            self.assertEqual(still_second, second)
+            final, recovery = resumed.refill(later, prefix=second, max_new_tracks=1, search_budget=1)
+        self.assertEqual(calls, [("house", 0), ("deep house", 0), ("deep house", 1), ("house", 0)])
+        self.assertEqual(recovery[0]["status"], "searched")
+        self.assertEqual(final.selections[:2], second.selections)
+        self.assertEqual(final.selections[-1].recording, house)
+        self.assertEqual(final.unfilled_seconds, 0)
 
     def test_exhausted_genre_resamples_and_preserves_all_previously_selected_tracks(self):
         ids = [f"0000000{i}-0000-0000-0000-00000000000{i}" for i in range(1, 4)]
