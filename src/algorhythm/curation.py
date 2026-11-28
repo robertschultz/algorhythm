@@ -171,6 +171,18 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             if 1 <= entry.rank <= 100:
                 chart_ranks.setdefault(entry.recording.ref, []).append((entry.rank, chart.name))
 
+    def popularity(track):
+        value = track.popularity_percentile
+        if type(value) not in (int, float) or not isfinite(value) or not 0 <= value <= 100:
+            return None
+        try:
+            observed = datetime.fromisoformat(track.popularity_observed_at)
+            if timedelta(0) <= as_of - observed <= timedelta(days=7):
+                return value
+        except (TypeError, ValueError):
+            pass
+        return None
+
     pool = {track.ref: track for track in radio.recordings if track.ref in radio_refs}
     pool.update((entry.recording.ref, entry.recording) for chart in active.values() for entry in chart.entries)
     pool.update((track.ref, track) for track in candidates)
@@ -179,6 +191,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     direction = prefix.direction if prefix and prefix.selections else infer_direction(brief, released)
     genres = {genre_label(genre) for genre in direction.genres}
     eligible = []
+    popularity_by_ref = {}
     for track in released:
         affiliation = track.credits & related
         track_genres = {genre_label(genre) for genre in track.genres}
@@ -194,6 +207,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if track.duration_seconds is not None and (not isfinite(track.duration_seconds) or track.duration_seconds < 1):
             continue
         eligible.append(track)
+        popularity_by_ref[track.ref] = popularity(track)
 
     selected = list(prefix.selections) if prefix else []
     initial_size = len(selected)
@@ -226,6 +240,10 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             rank, chart = min(chart_ranks[track.ref])
             score += 2 * (101 - rank) / 100
             evidence.append(f"rank {rank} on {chart}")
+        percentile = popularity_by_ref[track.ref]
+        if percentile is not None:
+            score += .75 * percentile / 100
+            evidence.append(f"source popularity percentile {percentile:.1f}")
         tempo = previous.bpm if previous and previous.bpm is not None else direction.target_bpm
         fit = tempo_fit(tempo, track.bpm)
         if fit:

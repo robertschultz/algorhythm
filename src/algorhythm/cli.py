@@ -13,7 +13,7 @@ from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
 from algorhythm.transition_evidence import read_stem_evidence
 from algorhythm.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
-                               ItunesSearch, ListenBrainzRadio, resolve_artist)
+                               ListenBrainzRadio, public_catalog_search, resolve_artist)
 
 
 def read_prepared_openers(path):
@@ -89,7 +89,7 @@ def main():
                     if not 0 <= args.max_search_requests <= 100:
                         raise ValueError("Choose a total budget between 0 and 100 catalog searches.")
                     if restoring:
-                        engine, output, started, discovery_log = read_checkpoint(args.checkpoint, ItunesSearch())
+                        engine, output, started, discovery_log = read_checkpoint(args.checkpoint, public_catalog_search())
                         if engine.brief != brief or (args.artist_id and args.artist_id != engine.radio.artist_id):
                             raise ValueError("The checkpoint belongs to a different set brief or artist.")
                         engine.catalog.update((row.ref, row) for row in candidates)
@@ -97,7 +97,7 @@ def main():
                         if args.chart:
                             engine.charts += tuple(chart_adapters[name]().chart(now) for name in dict.fromkeys(args.chart))
                     else:
-                        engine = RollingCurator(brief, radio, ItunesSearch(), charts, {row.ref:row for row in candidates},
+                        engine = RollingCurator(brief, radio, public_catalog_search(), charts, {row.ref:row for row in candidates},
                                                 stem_evidence=stems)
                         output, started, discovery_log = None, 0, []
                     while output is None or output.unfilled_seconds:

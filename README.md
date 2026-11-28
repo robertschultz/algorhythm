@@ -39,4 +39,6 @@ Pass `--checkpoint session.json` to save a rolling run after each refill. Run th
 
 `FederatedCatalog` accepts multiple catalog adapters, merges their bounded results, and retains both the provider IDs and the outcome of each lookup. The rolling planner can use results from one provider while another is unavailable. Providers that implement `GenreSearchSource` can also supply paged leads in the current musical direction when the artist network runs thin.
 
+The default rolling catalog combines iTunes artist searches with ListenBrainz genre expansion. Each paged ListenBrainz snapshot uses recording or release-group tags and carries the popularity percentile and observation timestamp. The suggestions still need playback-provider resolution.
+
 The first version supports Apple's general, Dance, and Christian & Gospel charts and ListenBrainz artist radio. Pass `--chart itunes-christian` to add those chart leads to a compatible plan. Chart-only leads without tempo evidence follow catalog candidates with known tempo when the plan has a tempo reference. Beatport and Traxsource chart adapters can use the same catalog contracts. Provider responses and listening evidence are gathered separately.

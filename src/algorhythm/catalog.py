@@ -25,6 +25,9 @@ class Recording:
     released_on: date | None = None
     duration_seconds: float | None = None
     camelot: str | None = None
+    genre_evidence: str | None = None
+    popularity_percentile: float | None = None
+    popularity_observed_at: str | None = None
 
     @property
     def ref(self) -> tuple[str, str]:

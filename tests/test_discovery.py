@@ -10,7 +10,7 @@ from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction,
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.federation import FederatedCatalog
 from algorhythm.rolling import RollingCurator
-from algorhythm.sources import ItunesDance, ItunesSearch, resolve_artist
+from algorhythm.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
 from algorhythm.transition_evidence import StemFit, read_stem_evidence
 
 NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
@@ -23,6 +23,27 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_genre_adapter_uses_stable_pages_and_ignores_artist_only_tags(self):
+        ids = [f"0000000{i}-0000-0000-0000-00000000000{i}" for i in range(1,4)]
+        rows = [{"source":kind,"recording_mbid":identifier,"percent":rank}
+                for identifier, kind, rank in zip(ids, ("recording","artist","release-group"), (80,100,70))]
+        metadata = {rid:{"recording":{"name":f"Track {i}"},"artist":{"name":"An Artist"}}
+                    for i,rid in enumerate(ids, 1)}
+        requests = []
+
+        def fetch(url):
+            requests.append(url)
+            return rows if "lb-radio/tags?" in url else metadata
+
+        adapter = ListenBrainzGenres(fetch)
+        first = adapter.search_genre("Deep House", limit=1, page=0)
+        second = adapter.search_genre("deep house", limit=1, page=1)
+        self.assertEqual([r.recording_id for r in first + second], [ids[0],ids[2]])
+        self.assertEqual(second[0].genre_evidence, "listenbrainz:release-group")
+        self.assertEqual(second[0].popularity_percentile, 70)
+        self.assertTrue(first[0].popularity_observed_at)
+        self.assertEqual(len(requests), 2)
+
     def test_refill_uses_genre_pages_when_the_artist_frontier_is_exhausted(self):
         opener = song("opener", "Seed")
         next_track = song("next", "New artist")

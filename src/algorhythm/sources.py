@@ -1,12 +1,14 @@
 """Public Apple chart and ListenBrainz artist-radio adapters."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import json
+from math import isfinite
 import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording, normalized
+from algorhythm.federation import FederatedCatalog
 
 ITUNES_DANCE = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=17/json"
 ITUNES_CHRISTIAN = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=22/json"
@@ -165,3 +167,55 @@ class ListenBrainzRadio:
         return ArtistRadio(artist_id, artist, observed_at, url, tuple(recordings), tuple(artists.items()),
                            tuple((track.recording_id, counts[track.recording_id])
                                  for track in recordings if track.recording_id in counts))
+
+
+class ListenBrainzGenres:
+    """Expose stable pages from one bounded, tagged recording snapshot per genre."""
+
+    def __init__(self, fetch=get_json):
+        self.fetch = fetch
+        self.snapshots = {}
+
+    def search_genre(self, genre, *, limit, page):
+        if type(page) is not int or page < 0 or type(limit) is not int or not 1 <= limit <= 30:
+            raise ValueError("Supply valid genre pagination.")
+        term = normalized(genre)
+        if not term or len(term) > 80:
+            raise ValueError("Supply a catalog genre.")
+        if term not in self.snapshots:
+            self.snapshots[term] = self.snapshot(term)
+        start = page * limit
+        return self.snapshots[term][start:start + limit]
+
+    def snapshot(self, genre):
+        observed = datetime.now(timezone.utc).isoformat()
+        url = LISTENBRAINZ + "lb-radio/tags?" + urlencode({
+            "tag":genre, "pop_begin":35, "pop_end":100, "count":50,
+        })
+        suggestions = {}
+        for row in self.fetch(url):
+            track_id = row.get("recording_mbid")
+            source, percentile = row.get("source"), row.get("percent")
+            if (source in ("recording","release-group") and isinstance(track_id, str) and MBID.fullmatch(track_id)
+                    and type(percentile) in (int, float) and isfinite(percentile) and 0 <= percentile <= 100):
+                suggestions.setdefault(track_id, (source, percentile))
+        ids = sorted(suggestions, key=lambda track_id:(-suggestions[track_id][1],track_id))[:50]
+        metadata = self.fetch(LISTENBRAINZ + "metadata/recording/?" + urlencode({
+            "recording_mbids":",".join(ids), "inc":"artist release",
+        })) if ids else {}
+        result = []
+        for track_id in ids:
+            record = metadata.get(track_id) or {}
+            title = (record.get("recording") or {}).get("name")
+            artist = (record.get("artist") or {}).get("name")
+            if title and artist:
+                source, percentile = suggestions[track_id]
+                result.append(Recording("musicbrainz",track_id,title,credits(artist),
+                    "https://musicbrainz.org/recording/" + track_id, (genre,),
+                    genre_evidence=f"listenbrainz:{source}", popularity_percentile=percentile,
+                    popularity_observed_at=observed))
+        return tuple(result)
+
+
+def public_catalog_search():
+    return FederatedCatalog({"itunes-store":ItunesSearch(),"listenbrainz-tags":ListenBrainzGenres()})
