@@ -5,6 +5,7 @@ from math import isfinite
 
 from algorhythm.catalog import Recording, normalized
 from algorhythm.curation import genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
+from algorhythm.transition_evidence import StemFit
 
 
 def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8.0):
@@ -28,6 +29,7 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
     songs = Counter()
     tempo_jumps = []
     key_pairs = Counter()
+    stem_pairs = []
     offset = 0
     unknown_tempo = mixed_cuts = adjacent_repeats = 0
     previous = None
@@ -57,6 +59,8 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
             if fit := tempo_fit(previous.bpm, track.bpm):
                 tempo_jumps.append(fit)
             key_pairs[harmonic_fit(previous.camelot, track.camelot) or "unknown"] += 1
+            if stem_row := pick.get("stems"):
+                stem_pairs.append(StemFit(**stem_row))
         previous = track
     unfilled = proposal["unfilled_seconds"]
     if type(unfilled) is not int or unfilled != target - offset:
@@ -101,5 +105,11 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
             "relative_key": key_pairs["relative-key"],
             "adjacent_key": key_pairs["adjacent-key"],
             "outside_basic_neighbors": key_pairs["outside-basic-neighbors"],
+        },
+        "stems": {
+            "pairs_with_evidence": len(stem_pairs),
+            "pairs_without_evidence": max(0, len(picks) - 1 - len(stem_pairs)),
+            "max_vocal_overlap": max((pair.vocal_overlap for pair in stem_pairs), default=None),
+            "max_low_end_overlap": max((pair.low_end_overlap for pair in stem_pairs), default=None),
         },
     }

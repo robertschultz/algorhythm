@@ -8,6 +8,7 @@ import re
 from statistics import median
 
 from algorhythm.catalog import ArtistRadio, Chart, Recording, normalized
+from algorhythm.transition_evidence import StemFit
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class Selection:
     offset_seconds: int
     proposed_lead_seconds: int
     reasons: tuple[str, ...]
+    stems: StemFit | None = None
 
 
 @dataclass(frozen=True)
@@ -135,7 +137,8 @@ def infer_direction(brief, tracks):
 def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
            charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = (),
            prepared_openers: dict[tuple[str, str], int] | None = None,
-           prefix: SetProposal | None = None, max_new_tracks: int | None = None) -> SetProposal:
+           prefix: SetProposal | None = None, max_new_tracks: int | None = None,
+           stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] | None = None) -> SetProposal:
     if not normalized(brief.artist) or brief.duration_seconds <= 0 or brief.lead_seconds <= 0:
         raise ValueError("A set needs an artist, positive duration and positive lead time.")
     if normalized(brief.artist) != normalized(radio.artist):
@@ -199,6 +202,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     eligible = [track for track in eligible if song_key(track) not in used_songs]
     previous = selected[-1].recording if selected else None
     offset = selected[-1].offset_seconds + selected[-1].proposed_lead_seconds if selected else 0
+    pairs = stem_evidence or {}
 
     def ranking(track):
         evidence = []
@@ -235,6 +239,10 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if harmonic and harmonic != "outside-basic-neighbors":
             score += 1.5 if harmonic == "same-key" else 1.25
             evidence.append(f"{harmonic.replace('-', ' ')} in catalog key metadata")
+        stem_fit = pairs.get((previous.ref, track.ref)) if previous else None
+        if stem_fit is not None:
+            score -= stem_fit.adjustment
+            evidence.append("catalog pair has measured vocal and bass overlap evidence")
         score -= max((counts[name] for name in track.credits), default=0) * 1.5
         if previous and previous.credits & track.credits:
             score -= 3
@@ -261,7 +269,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             reasons += ("opener supplied by playback consumer",)
         if track.duration_seconds is not None:
             lead = min(lead, int(track.duration_seconds))
-        selected.append(Selection(track, offset, lead, reasons))
+        selected.append(Selection(track, offset, lead, reasons, pairs.get((previous.ref, track.ref)) if previous else None))
         offset += lead
         counts.update(track.credits)
         eligible = [candidate for candidate in eligible if song_key(candidate) != song_key(track)]

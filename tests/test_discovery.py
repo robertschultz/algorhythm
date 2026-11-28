@@ -7,6 +7,7 @@ from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction,
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, resolve_artist
+from algorhythm.transition_evidence import StemFit, read_stem_evidence
 
 NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
 SEED_ID = "9b8548a9-5991-42a9-ba96-fe83bd238b7a"
@@ -18,6 +19,28 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_stem_evidence_can_prefer_the_lower_overlap_track(self):
+        opening = song("opening", "Seed")
+        clash = song("a", "Other")
+        cleaner = song("z", "Neighbor")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opening,), ())
+        brief = SetBrief("Seed", 300, 150, ("house",))
+        kwargs = {"as_of": NOW, "radio": radio, "candidates": (clash, cleaner)}
+        self.assertEqual(curate(brief, **kwargs).selections[1].recording.ref, clash.ref)
+        pairs = {(opening.ref, clash.ref):StemFit("fixture", .8, .7, .4),
+                 (opening.ref, cleaner.ref):StemFit("fixture", .1, .3, .2)}
+        picked = curate(brief, **kwargs, stem_evidence=pairs).selections[1]
+        self.assertEqual(picked.recording.ref, cleaner.ref)
+        self.assertEqual(picked.stems.vocal_overlap, .1)
+        self.assertEqual(read_stem_evidence({"schema_version":1,"pairs":[{
+            "outgoing":{"source":"fixture","recording_id":"opening"},
+            "incoming":{"source":"fixture","recording_id":"z"},
+            "stems":asdict(pairs[(opening.ref,cleaner.ref)]),
+        }]}), {(opening.ref,cleaner.ref):pairs[(opening.ref,cleaner.ref)]})
+        self.assertIsNone(curate(brief, **kwargs).selections[1].stems)
+        with self.assertRaisesRegex(ValueError, "normalized"):
+            StemFit("fixture", 1.2, .1, .4)
+
     def test_catalog_key_breaks_a_tie_and_handles_wheel_wraparound(self):
         opening = song("opening", "Seed", camelot="12A")
         incompatible = song("a", "Other", camelot="10B")

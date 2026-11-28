@@ -11,6 +11,7 @@ from algorhythm.catalog import Recording
 from algorhythm.curation import SetBrief, curate
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
+from algorhythm.transition_evidence import read_stem_evidence
 from algorhythm.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
                                ItunesSearch, ListenBrainzRadio, resolve_artist)
 
@@ -52,6 +53,7 @@ def main():
     plan.add_argument("--chart", action="append", choices=chart_adapters, default=[])
     plan.add_argument("--catalog", type=Path, help="JSON array of normalized recording metadata")
     plan.add_argument("--prepared-openers", type=Path, help="Consumer-approved opener IDs and lead windows")
+    plan.add_argument("--transition-evidence", type=Path, help="Measured overlap evidence for exact recording pairs")
     plan.add_argument("--rolling", action="store_true", help="Refill in batches with public catalog discovery")
     plan.add_argument("--max-search-requests", type=int, default=18, help="Total catalog search budget for this run")
     now = datetime.now(timezone.utc)
@@ -84,10 +86,12 @@ def main():
                         "released_on": date.fromisoformat(row["released_on"]) if row.get("released_on") else None,
                     }) for row in fields)
                 openers = read_prepared_openers(args.prepared_openers) if args.prepared_openers else None
+                stems = read_stem_evidence(json.loads(args.transition_evidence.read_bytes())) if args.transition_evidence else {}
                 if args.rolling:
                     if not 0 <= args.max_search_requests <= 100:
                         raise ValueError("Choose a total budget between 0 and 100 catalog searches.")
-                    engine = RollingCurator(brief, radio, ItunesSearch(), charts, {row.ref:row for row in candidates})
+                    engine = RollingCurator(brief, radio, ItunesSearch(), charts, {row.ref:row for row in candidates},
+                                            stem_evidence=stems)
                     output, discovery_log = None, []
                     while output is None or output.unfilled_seconds:
                         before = len(output.selections) if output else 0
@@ -100,7 +104,7 @@ def main():
                             break
                 else:
                     output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,
-                                    prepared_openers=openers)
+                                    prepared_openers=openers, stem_evidence=stems)
     except (OSError, URLError, TimeoutError, KeyError, TypeError, ValueError) as exc:
         parser.exit(2, f"Algorhythm: {exc}\n")
     serial = asdict(output)

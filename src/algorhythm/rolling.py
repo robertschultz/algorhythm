@@ -6,6 +6,7 @@ from datetime import datetime
 
 from algorhythm.catalog import ArtistRadio, CatalogSearchSource, Chart, Recording, normalized
 from algorhythm.curation import SetBrief, SetProposal, curate
+from algorhythm.transition_evidence import StemFit
 
 
 @dataclass
@@ -16,6 +17,7 @@ class RollingCurator:
     charts: tuple[Chart, ...] = ()
     catalog: dict[tuple[str, str], Recording] = field(default_factory=dict)
     searched_artists: set[str] = field(default_factory=set)
+    stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] = field(default_factory=dict)
 
     def top_up(self, as_of: datetime, *, prefix: SetProposal | None = None, started_tracks: int = 0,
                refill_when_queued: int = 2, target_queued: int = 6, search_budget: int = 3,
@@ -44,7 +46,8 @@ class RollingCurator:
                             if normalized(" ".join((*track.artists, track.title))) not in excluded_queries)
             return curate(self.brief, as_of=as_of, radio=self.radio, charts=self.charts,
                           candidates=records, prefix=prefix,
-                          max_new_tracks=max_new_tracks, prepared_openers=prepared_openers)
+                          max_new_tracks=max_new_tracks, prepared_openers=prepared_openers,
+                          stem_evidence=self.stem_evidence)
 
         draft = plan()
         existing = len(prefix.selections) if prefix else 0
