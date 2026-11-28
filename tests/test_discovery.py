@@ -3,7 +3,7 @@ from dataclasses import asdict
 import unittest
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
-from algorhythm.curation import SetBrief, curate, infer_direction, song_key, tempo_fit
+from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, resolve_artist
@@ -18,6 +18,18 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_catalog_key_breaks_a_tie_and_handles_wheel_wraparound(self):
+        opening = song("opening", "Seed", camelot="12A")
+        incompatible = song("a", "Other", camelot="10B")
+        adjacent = song("z", "Neighbor", camelot="1A")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opening,), ())
+        plan = curate(SetBrief("Seed", 300, 150, ("house",)), as_of=NOW, radio=radio,
+                      candidates=(incompatible, adjacent))
+        self.assertEqual(plan.selections[1].recording.ref, adjacent.ref)
+        self.assertEqual(harmonic_fit("8a", "8B"), "relative-key")
+        self.assertEqual(harmonic_fit("12A", "1A"), "adjacent-key")
+        self.assertIsNone(harmonic_fit("Unknown", "1A"))
+
     def test_refill_uses_all_committed_tracks_and_finds_new_catalog_candidates(self):
         opening = song("first", "Seed", "Christian", 120)
         early = [song(str(i), f"Artist {i}", "Christian", 120) for i in range(10)]

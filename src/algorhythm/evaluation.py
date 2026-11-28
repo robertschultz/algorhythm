@@ -4,7 +4,7 @@ from collections import Counter
 from math import isfinite
 
 from algorhythm.catalog import Recording, normalized
-from algorhythm.curation import genre_label, mixed_cut, song_key, tempo_fit, valid_bpm
+from algorhythm.curation import genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
 
 
 def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8.0):
@@ -27,6 +27,7 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
     references = Counter()
     songs = Counter()
     tempo_jumps = []
+    key_pairs = Counter()
     offset = 0
     unknown_tempo = mixed_cuts = adjacent_repeats = 0
     previous = None
@@ -55,6 +56,7 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
             adjacent_repeats += bool(track.credits & previous.credits)
             if fit := tempo_fit(previous.bpm, track.bpm):
                 tempo_jumps.append(fit)
+            key_pairs[harmonic_fit(previous.camelot, track.camelot) or "unknown"] += 1
         previous = track
     unfilled = proposal["unfilled_seconds"]
     if type(unfilled) is not int or unfilled != target - offset:
@@ -91,5 +93,13 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
                 sum(gap > tempo_tolerance_percent for _, gap, _ in tempo_jumps) if tempo_jumps else None
             ),
             "tolerance_percent": tempo_tolerance_percent,
+        },
+        "harmonic": {
+            "pairs_with_both_keys": sum(key_pairs.values()) - key_pairs["unknown"],
+            "pairs_without_both_keys": key_pairs["unknown"],
+            "same_key": key_pairs["same-key"],
+            "relative_key": key_pairs["relative-key"],
+            "adjacent_key": key_pairs["adjacent-key"],
+            "outside_basic_neighbors": key_pairs["outside-basic-neighbors"],
         },
     }

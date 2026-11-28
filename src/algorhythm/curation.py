@@ -70,6 +70,24 @@ def tempo_fit(reference, incoming):
     return raw, gap, factor
 
 
+def harmonic_fit(outgoing, incoming):
+    """Classify the basic Camelot relationships when both catalog keys exist."""
+    def key(value):
+        match = re.fullmatch(r"(1[0-2]|[1-9])([AB])", value.strip().upper()) if isinstance(value, str) else None
+        return (int(match[1]), match[2]) if match else None
+
+    left, right = key(outgoing), key(incoming)
+    if left is None or right is None:
+        return None
+    if left == right:
+        return "same-key"
+    if left[0] == right[0]:
+        return "relative-key"
+    if left[1] == right[1] and (left[0] - right[0]) % 12 in (1, 11):
+        return "adjacent-key"
+    return "outside-basic-neighbors"
+
+
 def song_key(track):
     title = re.sub(r"[\[(][^\])]*\b(?:mix|remix|edit|extended|dub|version)\b[^\])]*[\])]\s*$",
                    "", track.title, flags=re.I)
@@ -213,6 +231,10 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                 evidence.append(f"{gap:.2f}% tempo adjustment from catalog BPM")
             else:
                 evidence.append(f"{gap:.2f}% tempo adjustment at {factor:g}× pulse, grid unverified")
+        harmonic = harmonic_fit(previous.camelot, track.camelot) if previous else None
+        if harmonic and harmonic != "outside-basic-neighbors":
+            score += 1.5 if harmonic == "same-key" else 1.25
+            evidence.append(f"{harmonic.replace('-', ' ')} in catalog key metadata")
         score -= max((counts[name] for name in track.credits), default=0) * 1.5
         if previous and previous.credits & track.credits:
             score -= 3

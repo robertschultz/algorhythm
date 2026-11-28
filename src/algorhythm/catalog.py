@@ -24,6 +24,7 @@ class Recording:
     version: str | None = None
     released_on: date | None = None
     duration_seconds: float | None = None
+    camelot: str | None = None
 
     @property
     def ref(self) -> tuple[str, str]:

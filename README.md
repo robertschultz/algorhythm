@@ -5,7 +5,7 @@ Algorhythm discovers music and curates DJ sets. Give it an artist or musical bri
 - **Catalog adapters** return stable provider references, exact version metadata when available, and source links.
 - **Charts** retain their own genre, market, observation date, and rank. Apple Music's most-played chart and the iTunes Store Dance chart are separate signals.
 - **Relationships** carry listening-based suggestions from ListenBrainz. Documented credits, remix links, and audio similarity can be added as separate evidence.
-- **Curation** uses artist relevance, genre, chart rank, available tempo, and repeat penalties. The reference planner reports how much of the requested duration it can propose.
+- **Curation** uses artist relevance, genre, chart rank, available tempo and key, and repeat penalties. The reference planner reports how much of the requested duration it can propose.
 
 The versioned JSON proposal carries each provider and recording ID for Afterhours catalog resolution. Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
 
