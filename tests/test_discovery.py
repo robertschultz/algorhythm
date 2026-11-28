@@ -7,7 +7,7 @@ import unittest
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 from algorhythm.checkpoint import read_checkpoint, write_checkpoint
 from algorhythm.curation import Selection, SetBrief, SetDirection, SetProposal, curate, harmonic_fit, infer_direction, song_key, tempo_fit
-from algorhythm.evaluation import evaluate_proposal
+from algorhythm.evaluation import compare_proposals, evaluate_proposal
 from algorhythm.federation import FederatedCatalog
 from algorhythm.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
@@ -420,6 +420,36 @@ class DiscoveryTests(unittest.TestCase):
         proposal["selections"][1]["offset_seconds"] = 160
         with self.assertRaisesRegex(ValueError, "contiguous"):
             evaluate_proposal(proposal, ["House"])
+
+    def test_paired_scorecard_counts_tempo_jumps_hidden_by_missing_bpm(self):
+        brief = SetBrief("Seed", 450, 150, ("house",))
+        direction = SetDirection("requested", brief.genres, None)
+        opening = song("opening", "Seed", bpm=120)
+        later = song("later", "Neighbor", bpm=150)
+
+        def proposal(bpm):
+            middle = song("middle", "Other", bpm=bpm)
+            selections = tuple(Selection(track, i * 150, 150, ()) for i, track in enumerate((opening, middle, later)))
+            raw = asdict(SetProposal(brief, selections, 0, direction))
+            raw["selections"] = list(raw["selections"])
+            return raw
+
+        baseline = proposal(None)
+        candidate = proposal(134)
+        report = compare_proposals(baseline, candidate, iter(("house",)))
+        baseline_tempo = report["baseline"]["tempo"]
+        candidate_tempo = report["candidate"]["tempo"]
+        self.assertIsNone(baseline_tempo["pairs_over_tolerance_after_pulse_check"])
+        self.assertEqual(baseline_tempo["pairs_without_known_bpm"], 2)
+        self.assertEqual(baseline_tempo["known_steps_across_missing_tracks"], 1)
+        self.assertEqual(baseline_tempo["known_steps_over_tolerance_after_pulse_check"], 1)
+        self.assertEqual(candidate_tempo["pairs_without_known_bpm"], 0)
+        self.assertEqual(candidate_tempo["known_steps_across_missing_tracks"], 0)
+        self.assertEqual(candidate_tempo["pairs_over_tolerance_after_pulse_check"], 2)
+        self.assertEqual(report["candidate"]["genre"]["in_brief_seconds"], 450)
+        candidate["brief"]["lead_seconds"] = 60
+        with self.assertRaisesRegex(ValueError, "same artist"):
+            compare_proposals(baseline, candidate)
 
     def test_consumer_opening_constraint_adjusts_only_first_lead(self):
         preferred, prepared, neighbor = song("preferred", "Seed"), song("prepared", "Seed"), song("neighbor", "Other")

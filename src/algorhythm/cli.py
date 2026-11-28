@@ -9,7 +9,7 @@ from urllib.error import URLError
 
 from algorhythm.checkpoint import read_checkpoint, recording, write_checkpoint
 from algorhythm.curation import SetBrief, curate
-from algorhythm.evaluation import evaluate_proposal
+from algorhythm.evaluation import compare_proposals, evaluate_proposal
 from algorhythm.rolling import RollingCurator
 from algorhythm.transition_evidence import read_stem_evidence
 from algorhythm.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
@@ -41,6 +41,7 @@ def main():
     plan = subcommands.add_parser("plan")
     evaluation = subcommands.add_parser("evaluate")
     evaluation.add_argument("proposal", type=Path)
+    evaluation.add_argument("--baseline", type=Path, help="Compare with another proposal for the same brief")
     evaluation.add_argument("--expect-genre", action="append", default=[])
     evaluation.add_argument("--tempo-tolerance-percent", type=float, default=8.0)
     for command in (radio, plan):
@@ -62,8 +63,13 @@ def main():
     discovery_log = None
     try:
         if args.command == "evaluate":
-            result = evaluate_proposal(json.loads(args.proposal.read_bytes()), args.expect_genre,
-                                       tempo_tolerance_percent=args.tempo_tolerance_percent)
+            proposal = json.loads(args.proposal.read_bytes())
+            options = {"tempo_tolerance_percent": args.tempo_tolerance_percent}
+            if args.baseline:
+                baseline = json.loads(args.baseline.read_bytes())
+                result = compare_proposals(baseline, proposal, args.expect_genre, **options)
+            else:
+                result = evaluate_proposal(proposal, args.expect_genre, **options)
             print(json.dumps(result, indent=2, allow_nan=False))
             return
         if args.command == "chart":

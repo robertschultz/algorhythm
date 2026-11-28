@@ -20,6 +20,7 @@ algorhythm chart itunes-christian
 algorhythm artist-radio "Dom Dolla" --artist-id 9b8548a9-5991-42a9-ba96-fe83bd238b7a
 algorhythm plan "play Dom Dolla" --hours 2
 algorhythm evaluate proposal.json --expect-genre House --expect-genre "Tech House"
+algorhythm evaluate candidate.json --baseline baseline.json --expect-genre House --expect-genre "Tech House"
 python -m unittest discover -s tests -v
 ```
 
@@ -27,7 +28,7 @@ Use `--artist-id` when you already know the MusicBrainz identity. Pass `--catalo
 
 Playback consumers can constrain the opener with `--prepared-openers`. The file contains `schema_version: 1` and an `openers` array. Each entry supplies `source`, `recording_id`, and `lead_seconds`. The lead window applies to the first selection. The remaining proposal follows the set brief.
 
-The scorecard uses the evaluator's expected genres and reports missing genre and tempo evidence alongside variety, duration coverage, and adjacent tempo changes. It scores the proposal's metadata and timeline.
+The scorecard uses the evaluator's expected genres and reports missing genre and tempo evidence alongside variety, duration coverage, and adjacent tempo changes. It distinguishes adjacent pairs with measured BPMs from steps between known BPMs across one or more unmeasured tracks. Use `--baseline` to score two proposals for the same brief side by side. These checks cover the proposal's metadata and timeline.
 
 Playback consumers can supply measured pairwise overlap data with `--transition-evidence`. Version 1 accepts a `pairs` array. Each row has `outgoing` and `incoming` provider references, and `stems` containing `source`, `vocal_overlap`, `low_end_overlap`, and `drums_to_bass_gap`. The playback engine still verifies the final cue pair.
 

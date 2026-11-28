@@ -28,6 +28,8 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
     references = Counter()
     songs = Counter()
     tempo_jumps = []
+    known_tempo_steps = []
+    previous_known_bpm = None
     key_pairs = Counter()
     stem_pairs = []
     offset = 0
@@ -54,6 +56,10 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
             category = "unknown" if not tags else "in_brief" if expected & tags else "outside_brief"
             genre_times[category] += lead
         unknown_tempo += not valid_bpm(track.bpm)
+        if valid_bpm(track.bpm):
+            if step := tempo_fit(previous_known_bpm, track.bpm):
+                known_tempo_steps.append(step)
+            previous_known_bpm = track.bpm
         if previous:
             adjacent_repeats += bool(track.credits & previous.credits)
             if fit := tempo_fit(previous.bpm, track.bpm):
@@ -66,6 +72,7 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
     if type(unfilled) is not int or unfilled != target - offset:
         raise ValueError("Unfilled time does not match the proposal timeline.")
 
+    pair_count = max(0, len(picks) - 1)
     return {
         "scope": "proposed-sequence-metadata",
         "target_seconds": target,
@@ -90,11 +97,16 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
         "tempo": {
             "tracks_without_known_bpm": unknown_tempo,
             "pairs_with_known_bpm": len(tempo_jumps),
+            "pairs_without_known_bpm": pair_count - len(tempo_jumps),
             "max_incoming_adjustment_percent": round(max(row[0] for row in tempo_jumps), 2) if tempo_jumps else None,
             "pairs_over_tolerance": sum(raw > tempo_tolerance_percent for raw, _, _ in tempo_jumps) if tempo_jumps else None,
             "possible_half_or_double_pulse_pairs": sum(factor != 1 for _, _, factor in tempo_jumps),
             "pairs_over_tolerance_after_pulse_check": (
                 sum(gap > tempo_tolerance_percent for _, gap, _ in tempo_jumps) if tempo_jumps else None
+            ),
+            "known_steps_across_missing_tracks": len(known_tempo_steps) - len(tempo_jumps),
+            "known_steps_over_tolerance_after_pulse_check": (
+                sum(gap > tempo_tolerance_percent for _, gap, _ in known_tempo_steps) if known_tempo_steps else None
             ),
             "tolerance_percent": tempo_tolerance_percent,
         },
@@ -108,8 +120,23 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
         },
         "stems": {
             "pairs_with_evidence": len(stem_pairs),
-            "pairs_without_evidence": max(0, len(picks) - 1 - len(stem_pairs)),
+            "pairs_without_evidence": pair_count - len(stem_pairs),
             "max_vocal_overlap": max((pair.vocal_overlap for pair in stem_pairs), default=None),
             "max_low_end_overlap": max((pair.low_end_overlap for pair in stem_pairs), default=None),
         },
     }
+
+
+def compare_proposals(baseline, candidate, expected_genres=(), *, tempo_tolerance_percent=8.0):
+    """Score two alternatives for the same request with the same independent checks."""
+    left, right = baseline["brief"], candidate["brief"]
+    if (normalized(left["artist"]) != normalized(right["artist"])
+            or left["duration_seconds"] != right["duration_seconds"]
+            or left["lead_seconds"] != right["lead_seconds"]
+            or {genre_label(genre) for genre in left["genres"]} != {genre_label(genre) for genre in right["genres"]}
+            or left.get("target_bpm") != right.get("target_bpm")):
+        raise ValueError("Compare proposals made for the same artist, duration, cadence, genres and target tempo.")
+    genres = tuple(expected_genres)
+    reports = [evaluate_proposal(proposal, genres, tempo_tolerance_percent=tempo_tolerance_percent)
+               for proposal in (baseline, candidate)]
+    return {"scope": "paired-proposal-metadata", "baseline": reports[0], "candidate": reports[1]}
