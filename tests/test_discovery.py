@@ -17,6 +17,18 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_chart_only_leads_extend_the_queue_after_catalog_candidates_with_tempo(self):
+        opening = song("opening", "Seed", "Christian", 120)
+        known = song("known", "Other", "Christian", 122)
+        chart_only = song("chart", "Neighbor", "Christian & Gospel", None)
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opening, known), ())
+        chart = Chart("fixture", "Christian", "christian", "US", NOW, "https://example.com/chart",
+                      (ChartEntry(1, chart_only),), NOW)
+        brief = SetBrief("Seed", 450, 150, ("Christian", "Christian & Gospel"), 120)
+        plan = curate(brief, as_of=NOW, radio=radio, charts=(chart,))
+        self.assertEqual([row.recording.ref for row in plan.selections], [opening.ref, known.ref, chart_only.ref])
+        self.assertIn("tempo evidence unavailable", plan.selections[-1].reasons)
+
     def test_christian_genre_inference_groups_aliases_without_house_or_christmas(self):
         a = song("a", "Seed", "Christian", 120)
         b = song("b", "Seed", "Christian Pop", 120)

@@ -10,7 +10,7 @@ from urllib.error import URLError
 from algorhythm.catalog import Recording
 from algorhythm.curation import SetBrief, curate
 from algorhythm.evaluation import evaluate_proposal
-from algorhythm.sources import AppleMostPlayed, ItunesDance, ListenBrainzRadio, resolve_artist
+from algorhythm.sources import AppleMostPlayed, ItunesChristianGospel, ItunesDance, ListenBrainzRadio, resolve_artist
 
 
 def read_prepared_openers(path):
@@ -28,9 +28,12 @@ def read_prepared_openers(path):
 
 def main():
     parser = argparse.ArgumentParser(prog="algorhythm", description=__doc__)
+    chart_adapters = {
+        "apple-music": AppleMostPlayed, "itunes-dance": ItunesDance, "itunes-christian": ItunesChristianGospel,
+    }
     subcommands = parser.add_subparsers(dest="command", required=True)
     chart = subcommands.add_parser("chart")
-    chart.add_argument("source", choices=("apple-music", "itunes-dance"))
+    chart.add_argument("source", choices=chart_adapters)
     radio = subcommands.add_parser("artist-radio")
     plan = subcommands.add_parser("plan")
     evaluation = subcommands.add_parser("evaluate")
@@ -44,12 +47,11 @@ def main():
     plan.add_argument("--lead-seconds", type=int, default=150)
     plan.add_argument("--genre", action="append", default=[])
     plan.add_argument("--target-bpm", type=float)
-    plan.add_argument("--chart", action="append", choices=("apple-music", "itunes-dance"), default=[])
+    plan.add_argument("--chart", action="append", choices=chart_adapters, default=[])
     plan.add_argument("--catalog", type=Path, help="JSON array of normalized recording metadata")
     plan.add_argument("--prepared-openers", type=Path, help="Consumer-approved opener IDs and lead windows")
     now = datetime.now(timezone.utc)
     args = parser.parse_args()
-    chart_adapters = {"apple-music": AppleMostPlayed, "itunes-dance": ItunesDance}
     try:
         if args.command == "evaluate":
             result = evaluate_proposal(json.loads(args.proposal.read_bytes()), args.expect_genre,

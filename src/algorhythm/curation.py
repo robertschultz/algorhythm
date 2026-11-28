@@ -210,9 +210,15 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             considered = [track for track in considered if track.ref in prepared_openers]
         if not considered:
             break
-        track = min(considered, key=lambda candidate: (-ranking(candidate)[0], candidate.ref))
+        # Use chart-only leads after candidates with known catalog tempo.
+        track = min(considered, key=lambda candidate: (
+            direction.target_bpm is not None and tempo_fit(direction.target_bpm, candidate.bpm) is None,
+            -ranking(candidate)[0], candidate.ref,
+        ))
         lead = min(brief.lead_seconds, brief.duration_seconds - offset)
         reasons = ranking(track)[1]
+        if direction.target_bpm is not None and tempo_fit(direction.target_bpm, track.bpm) is None:
+            reasons += ("tempo evidence unavailable",)
         if previous is None and prepared_openers is not None:
             lead = min(lead, prepared_openers[track.ref])
             reasons += ("opener supplied by playback consumer",)

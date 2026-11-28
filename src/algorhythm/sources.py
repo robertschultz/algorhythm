@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 
 ITUNES_DANCE = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=17/json"
+ITUNES_CHRISTIAN = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=22/json"
 APPLE_TOP = "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/25/songs.json"
 LISTENBRAINZ = "https://api.listenbrainz.org/1/"
 MUSICBRAINZ_ARTISTS = "https://musicbrainz.org/ws/2/artist"
@@ -47,18 +48,28 @@ def resolve_artist(name, fetch=get_json):
 
 
 class ItunesDance:
+    source_url = ITUNES_DANCE
+    name = "Top Dance Songs"
+    genre = "dance"
+
     def __init__(self, fetch=get_json):
         self.fetch = fetch
 
     def chart(self, observed_at):
-        feed = self.fetch(ITUNES_DANCE)["feed"]
+        feed = self.fetch(self.source_url)["feed"]
         entries = tuple(ChartEntry(rank, Recording(
             "itunes-store", row["id"]["attributes"]["im:id"], row["im:name"]["label"],
-            credits(row["im:artist"]["label"]), row["id"]["label"], ("dance",),
+            credits(row["im:artist"]["label"]), row["id"]["label"], (self.genre,),
             released_on=release_date(row.get("im:releaseDate", {}).get("label")),
         )) for rank, row in enumerate(feed["entry"][:50], 1))
         published = datetime.fromisoformat(feed["updated"]["label"])
-        return Chart("itunes-store", "Top Dance Songs", "dance", "US", observed_at, ITUNES_DANCE, entries, published)
+        return Chart("itunes-store", self.name, self.genre, "US", observed_at, self.source_url, entries, published)
+
+
+class ItunesChristianGospel(ItunesDance):
+    source_url = ITUNES_CHRISTIAN
+    name = "Top Christian & Gospel Songs"
+    genre = "christian and gospel"
 
 
 class AppleMostPlayed:

@@ -16,6 +16,7 @@ Python 3.11 or later is required.
 ```sh
 python -m pip install .
 algorhythm chart itunes-dance
+algorhythm chart itunes-christian
 algorhythm artist-radio "Dom Dolla" --artist-id 9b8548a9-5991-42a9-ba96-fe83bd238b7a
 algorhythm plan "play Dom Dolla" --hours 2
 algorhythm evaluate proposal.json --expect-genre House --expect-genre "Tech House"
@@ -28,4 +29,4 @@ Playback consumers can constrain the opener with `--prepared-openers`. The file 
 
 The scorecard uses the evaluator's expected genres and reports missing genre and tempo evidence alongside variety, duration coverage, and adjacent tempo changes. It scores the proposal's metadata and timeline.
 
-The first version supports two public Apple chart feeds and ListenBrainz artist radio. Beatport and Traxsource chart adapters, additional musical features, and benchmark data can use the same catalog contracts. This repository contains source and synthetic tests. Provider responses and listening evidence are gathered separately.
+The first version supports Apple's general, Dance, and Christian & Gospel charts and ListenBrainz artist radio. Pass `--chart itunes-christian` to add those chart leads to a compatible plan. Chart-only leads without tempo evidence follow catalog candidates with known tempo when the plan has a tempo reference. Beatport and Traxsource chart adapters can use the same catalog contracts. Provider responses and listening evidence are gathered separately.
