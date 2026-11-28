@@ -1,8 +1,11 @@
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
+from algorhythm.checkpoint import read_checkpoint, write_checkpoint
 from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
@@ -19,6 +22,33 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_rolling_checkpoint_preserves_queue_and_catalog_search_memory(self):
+        first = song("first", "Seed", released_on=date(2026, 11, 1))
+        later = song("second", "Other")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (first,), ())
+        brief = SetBrief("Seed", 300, 150, ("house",))
+
+        class Search:
+            def search_artist(self, *_args, **_kwargs):
+                raise AssertionError("An already covered queue should use local checkpoint evidence.")
+
+        plan = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        runner = RollingCurator(brief, radio, Search(), catalog={later.ref:later},
+                                searched_artists={"other"})
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.json"
+            receipt = [{"artist":"Other","status":"searched","candidates":1}]
+            write_checkpoint(path, runner, plan, started_tracks=1, searches=receipt)
+            resumed, saved, started, searches = read_checkpoint(path, Search())
+            self.assertEqual(saved, plan)
+            self.assertEqual((started, searches), (1, receipt))
+            self.assertEqual(resumed.searched_artists, {"other"})
+            self.assertEqual(resumed.catalog, runner.catalog)
+            complete, attempts = resumed.top_up(NOW, prefix=saved, started_tracks=started)
+            self.assertEqual(complete.selections[:1], plan.selections)
+            self.assertEqual(complete.selections[1].recording, later)
+            self.assertFalse(attempts)
+
     def test_stem_evidence_can_prefer_the_lower_overlap_track(self):
         opening = song("opening", "Seed")
         clash = song("a", "Other")

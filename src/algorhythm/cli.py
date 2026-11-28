@@ -2,12 +2,12 @@
 
 import argparse
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from urllib.error import URLError
 
-from algorhythm.catalog import Recording
+from algorhythm.checkpoint import read_checkpoint, recording, write_checkpoint
 from algorhythm.curation import SetBrief, curate
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
@@ -56,6 +56,7 @@ def main():
     plan.add_argument("--transition-evidence", type=Path, help="Measured overlap evidence for exact recording pairs")
     plan.add_argument("--rolling", action="store_true", help="Refill in batches with public catalog discovery")
     plan.add_argument("--max-search-requests", type=int, default=18, help="Total catalog search budget for this run")
+    plan.add_argument("--checkpoint", type=Path, help="Save or resume a local rolling checkpoint")
     now = datetime.now(timezone.utc)
     args = parser.parse_args()
     discovery_log = None
@@ -71,35 +72,44 @@ def main():
             artist = args.artist.strip()
             if artist.casefold().startswith("play "):
                 artist = artist[5:].strip()
-            artist_id = args.artist_id or resolve_artist(artist)
-            radio = ListenBrainzRadio().radio(artist_id, artist, now)
             if args.command == "artist-radio":
-                output = radio
+                output = ListenBrainzRadio().radio(args.artist_id or resolve_artist(artist), artist, now)
             else:
-                charts = tuple(chart_adapters[name]().chart(now) for name in dict.fromkeys(args.chart))
                 brief = SetBrief(artist, int(args.hours * 3600), args.lead_seconds, tuple(args.genre), args.target_bpm)
-                candidates = ()
-                if args.catalog:
-                    fields = json.loads(args.catalog.read_bytes())
-                    candidates = tuple(Recording(**{**row,
-                        "artists": tuple(row["artists"]), "genres": tuple(row.get("genres", ())),
-                        "released_on": date.fromisoformat(row["released_on"]) if row.get("released_on") else None,
-                    }) for row in fields)
+                if args.checkpoint and not args.rolling:
+                    raise ValueError("--checkpoint requires rolling curation.")
+                restoring = args.checkpoint and args.checkpoint.exists()
+                candidates = tuple(recording(row) for row in json.loads(args.catalog.read_bytes())) if args.catalog else ()
                 openers = read_prepared_openers(args.prepared_openers) if args.prepared_openers else None
                 stems = read_stem_evidence(json.loads(args.transition_evidence.read_bytes())) if args.transition_evidence else {}
+                if not restoring:
+                    radio = ListenBrainzRadio().radio(args.artist_id or resolve_artist(artist), artist, now)
+                    charts = tuple(chart_adapters[name]().chart(now) for name in dict.fromkeys(args.chart))
                 if args.rolling:
                     if not 0 <= args.max_search_requests <= 100:
                         raise ValueError("Choose a total budget between 0 and 100 catalog searches.")
-                    engine = RollingCurator(brief, radio, ItunesSearch(), charts, {row.ref:row for row in candidates},
-                                            stem_evidence=stems)
-                    output, discovery_log = None, []
+                    if restoring:
+                        engine, output, started, discovery_log = read_checkpoint(args.checkpoint, ItunesSearch())
+                        if engine.brief != brief or (args.artist_id and args.artist_id != engine.radio.artist_id):
+                            raise ValueError("The checkpoint belongs to a different set brief or artist.")
+                        engine.catalog.update((row.ref, row) for row in candidates)
+                        engine.stem_evidence.update(stems)
+                        if args.chart:
+                            engine.charts += tuple(chart_adapters[name]().chart(now) for name in dict.fromkeys(args.chart))
+                    else:
+                        engine = RollingCurator(brief, radio, ItunesSearch(), charts, {row.ref:row for row in candidates},
+                                                stem_evidence=stems)
+                        output, started, discovery_log = None, 0, []
                     while output is None or output.unfilled_seconds:
                         before = len(output.selections) if output else 0
-                        remaining = args.max_search_requests - len(discovery_log)
+                        remaining = max(0, args.max_search_requests - len(discovery_log))
                         output, attempts = engine.refill(
                             now, prefix=output, search_budget=min(3, remaining), prepared_openers=openers,
                         )
                         discovery_log.extend(attempts)
+                        if args.checkpoint:
+                            write_checkpoint(args.checkpoint, engine, output, started_tracks=started,
+                                             searches=discovery_log)
                         if len(output.selections) == before and not any(row["status"] == "searched" for row in attempts):
                             break
                 else:
