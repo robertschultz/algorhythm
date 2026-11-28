@@ -29,4 +29,8 @@ Playback consumers can constrain the opener with `--prepared-openers`. The file 
 
 The scorecard uses the evaluator's expected genres and reports missing genre and tempo evidence alongside variety, duration coverage, and adjacent tempo changes. It scores the proposal's metadata and timeline.
 
+## Rolling queue
+
+`algorhythm plan "play Forrest Frank" --catalog catalog.json --rolling` builds a set in small batches. Playback consumers can call `RollingCurator.top_up` on a background worker after each track start. By default it refills when two upcoming tracks remain and aims for six. It preserves the supplied played and queued selections and uses them all for duplicate prevention, artist exposure, and catalog expansion. The last selection anchors the next tempo decision. Search providers implement `CatalogSearchSource`; the included iTunes adapter returns metadata leads with provider IDs. The playback consumer resolves and prepares those leads.
+
 The first version supports Apple's general, Dance, and Christian & Gospel charts and ListenBrainz artist radio. Pass `--chart itunes-christian` to add those chart leads to a compatible plan. Chart-only leads without tempo evidence follow catalog candidates with known tempo when the plan has a tempo reference. Beatport and Traxsource chart adapters can use the same catalog contracts. Provider responses and listening evidence are gathered separately.

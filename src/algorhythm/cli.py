@@ -10,7 +10,9 @@ from urllib.error import URLError
 from algorhythm.catalog import Recording
 from algorhythm.curation import SetBrief, curate
 from algorhythm.evaluation import evaluate_proposal
-from algorhythm.sources import AppleMostPlayed, ItunesChristianGospel, ItunesDance, ListenBrainzRadio, resolve_artist
+from algorhythm.rolling import RollingCurator
+from algorhythm.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
+                               ItunesSearch, ListenBrainzRadio, resolve_artist)
 
 
 def read_prepared_openers(path):
@@ -50,8 +52,11 @@ def main():
     plan.add_argument("--chart", action="append", choices=chart_adapters, default=[])
     plan.add_argument("--catalog", type=Path, help="JSON array of normalized recording metadata")
     plan.add_argument("--prepared-openers", type=Path, help="Consumer-approved opener IDs and lead windows")
+    plan.add_argument("--rolling", action="store_true", help="Refill in batches with public catalog discovery")
+    plan.add_argument("--max-search-requests", type=int, default=18, help="Total catalog search budget for this run")
     now = datetime.now(timezone.utc)
     args = parser.parse_args()
+    discovery_log = None
     try:
         if args.command == "evaluate":
             result = evaluate_proposal(json.loads(args.proposal.read_bytes()), args.expect_genre,
@@ -79,11 +84,29 @@ def main():
                         "released_on": date.fromisoformat(row["released_on"]) if row.get("released_on") else None,
                     }) for row in fields)
                 openers = read_prepared_openers(args.prepared_openers) if args.prepared_openers else None
-                output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,
-                                prepared_openers=openers)
+                if args.rolling:
+                    if not 0 <= args.max_search_requests <= 100:
+                        raise ValueError("Choose a total budget between 0 and 100 catalog searches.")
+                    engine = RollingCurator(brief, radio, ItunesSearch(), charts, {row.ref:row for row in candidates})
+                    output, discovery_log = None, []
+                    while output is None or output.unfilled_seconds:
+                        before = len(output.selections) if output else 0
+                        remaining = args.max_search_requests - len(discovery_log)
+                        output, attempts = engine.refill(
+                            now, prefix=output, search_budget=min(3, remaining), prepared_openers=openers,
+                        )
+                        discovery_log.extend(attempts)
+                        if len(output.selections) == before and not any(row["status"] == "searched" for row in attempts):
+                            break
+                else:
+                    output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,
+                                    prepared_openers=openers)
     except (OSError, URLError, TimeoutError, KeyError, TypeError, ValueError) as exc:
         parser.exit(2, f"Algorhythm: {exc}\n")
-    print(json.dumps(asdict(output), indent=2, default=lambda value: value.isoformat(), allow_nan=False))
+    serial = asdict(output)
+    if discovery_log is not None:
+        serial["discovery_searches"] = discovery_log
+    print(json.dumps(serial, indent=2, default=lambda value: value.isoformat(), allow_nan=False))
 
 
 if __name__ == "__main__":

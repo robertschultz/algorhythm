@@ -116,11 +116,16 @@ def infer_direction(brief, tracks):
 
 def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
            charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = (),
-           prepared_openers: dict[tuple[str, str], int] | None = None) -> SetProposal:
+           prepared_openers: dict[tuple[str, str], int] | None = None,
+           prefix: SetProposal | None = None, max_new_tracks: int | None = None) -> SetProposal:
     if not normalized(brief.artist) or brief.duration_seconds <= 0 or brief.lead_seconds <= 0:
         raise ValueError("A set needs an artist, positive duration and positive lead time.")
     if normalized(brief.artist) != normalized(radio.artist):
         raise ValueError("Artist radio must match the set brief.")
+    if prefix is not None and prefix.brief != brief:
+        raise ValueError("A refill must keep the same set brief.")
+    if max_new_tracks is not None and (type(max_new_tracks) is not int or max_new_tracks < 1):
+        raise ValueError("A refill needs a positive track limit.")
     if prepared_openers is not None and any(type(seconds) is not int or seconds < 1
                                             for seconds in prepared_openers.values()):
         raise ValueError("Prepared openers need positive integer lead windows.")
@@ -150,7 +155,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     pool.update((track.ref, track) for track in candidates)
     released = [track for track in pool.values()
                 if not track.released_on or track.released_on <= as_of.date()]
-    direction = infer_direction(brief, released)
+    direction = prefix.direction if prefix and prefix.selections else infer_direction(brief, released)
     genres = {genre_label(genre) for genre in direction.genres}
     eligible = []
     for track in released:
@@ -169,10 +174,13 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             continue
         eligible.append(track)
 
-    counts = Counter()
-    selected = []
-    previous = None
-    offset = 0
+    selected = list(prefix.selections) if prefix else []
+    initial_size = len(selected)
+    counts = Counter(name for row in selected for name in row.recording.credits)
+    used_songs = {song_key(row.recording) for row in selected}
+    eligible = [track for track in eligible if song_key(track) not in used_songs]
+    previous = selected[-1].recording if selected else None
+    offset = selected[-1].offset_seconds + selected[-1].proposed_lead_seconds if selected else 0
 
     def ranking(track):
         evidence = []
@@ -210,7 +218,8 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             score -= 3
         return score, tuple(evidence)
 
-    while eligible and offset < brief.duration_seconds:
+    while (eligible and offset < brief.duration_seconds
+           and (max_new_tracks is None or len(selected) - initial_size < max_new_tracks)):
         considered = [track for track in eligible if anchor in track.credits] if previous is None else eligible
         if previous is None and prepared_openers is not None:
             considered = [track for track in considered if track.ref in prepared_openers]
@@ -237,5 +246,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         previous = track
     return SetProposal(
         brief, tuple(selected), brief.duration_seconds - offset, direction,
-        opening_policy="consumer-prepared" if prepared_openers is not None else "curator",
+        opening_policy=prefix.opening_policy if initial_size else (
+            "consumer-prepared" if prepared_openers is not None else "curator"
+        ),
     )

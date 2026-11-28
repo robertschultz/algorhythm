@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
+from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording, normalized
 
 ITUNES_DANCE = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=17/json"
 ITUNES_CHRISTIAN = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=22/json"
@@ -36,8 +36,6 @@ def release_date(value):
 
 
 def resolve_artist(name, fetch=get_json):
-    from algorhythm.catalog import normalized
-
     escaped = name.replace("\\", "\\\\").replace('"', '\\"')
     url = MUSICBRAINZ_ARTISTS + "?" + urlencode({"query": f'artist:"{escaped}"', "fmt":"json", "limit":10})
     ids = {row.get("id") for row in fetch(url).get("artists", [])
@@ -45,6 +43,39 @@ def resolve_artist(name, fetch=get_json):
     if len(ids) != 1 or not MBID.fullmatch(str(next(iter(ids)))):
         raise ValueError("Artist name is ambiguous or unknown. Supply an exact MusicBrainz artist ID.")
     return ids.pop()
+
+
+class ItunesSearch:
+    """Resolve fresh song metadata for exact artist credits in the US store."""
+
+    def __init__(self, fetch=get_json):
+        self.fetch = fetch
+
+    def search_artist(self, artist, *, limit=20):
+        if not isinstance(artist, str) or not normalized(artist) or len(artist) > 120 or not 1 <= limit <= 30:
+            raise ValueError("Supply a bounded catalog artist search.")
+        url = "https://itunes.apple.com/search?" + urlencode({
+            "term": artist, "country": "US", "media": "music", "entity": "song", "limit": limit,
+        })
+        data = self.fetch(url)
+        results = []
+        wanted = normalized(artist)
+        for row in data["results"][:limit]:
+            if row.get("kind") != "song" or type(row.get("trackId")) is not int:
+                continue
+            names = credits(row.get("artistName", ""))
+            if not any(normalized(name) == wanted for name in names):
+                continue
+            title, genre, source_url = row.get("trackName"), row.get("primaryGenreName"), row.get("trackViewUrl")
+            if not title or not genre or not source_url:
+                continue
+            length = row.get("trackTimeMillis")
+            results.append(Recording(
+                "itunes-store", str(row["trackId"]), title, names, source_url, (genre,),
+                released_on=release_date(row.get("releaseDate")),
+                duration_seconds=length / 1000 if type(length) is int and length > 0 else None,
+            ))
+        return tuple(results)
 
 
 class ItunesDance:

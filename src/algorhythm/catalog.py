@@ -69,3 +69,7 @@ class ChartSource(Protocol):
 
 class ArtistDiscoverySource(Protocol):
     def radio(self, artist_id: str, artist: str, observed_at: datetime) -> ArtistRadio: ...
+
+
+class CatalogSearchSource(Protocol):
+    def search_artist(self, artist: str, *, limit: int) -> tuple[Recording, ...]: ...

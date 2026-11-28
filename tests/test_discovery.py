@@ -5,7 +5,8 @@ import unittest
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 from algorhythm.curation import SetBrief, curate, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
-from algorhythm.sources import ItunesDance, resolve_artist
+from algorhythm.rolling import RollingCurator
+from algorhythm.sources import ItunesDance, ItunesSearch, resolve_artist
 
 NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
 SEED_ID = "9b8548a9-5991-42a9-ba96-fe83bd238b7a"
@@ -17,6 +18,52 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_refill_uses_all_committed_tracks_and_finds_new_catalog_candidates(self):
+        opening = song("first", "Seed", "Christian", 120)
+        early = [song(str(i), f"Artist {i}", "Christian", 120) for i in range(10)]
+        later = song("next", "Neighbor", "Christian Pop", 120)
+        wrong = song("wrong", "Neighbor", "Deep House", 120)
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opening,), (("next", "Neighbor"),))
+        brief = SetBrief("Seed", 2000, 150, ("Christian", "Christian Pop"))
+        pool = (opening, *early)
+        first = curate(brief, as_of=NOW, radio=radio, candidates=pool, max_new_tracks=10)
+        calls = []
+
+        class Search:
+            def search_artist(self, name, *, limit):
+                calls.append((name, limit))
+                return later, wrong, opening
+
+        runner = RollingCurator(brief, radio, Search(), catalog={track.ref:track for track in pool})
+        second, attempts = runner.refill(NOW, prefix=first, max_new_tracks=2, search_budget=1)
+        self.assertEqual(second.selections[:10], first.selections)
+        self.assertIn(later.ref, {row.recording.ref for row in second.selections[10:]})
+        self.assertEqual(len(second.selections), 12)
+        self.assertEqual(calls, [("Neighbor", 20)])
+        self.assertEqual(attempts[0]["candidates"], 3)
+        following, attempts = runner.refill(NOW, prefix=second, search_budget=0)
+        self.assertEqual(following.selections, second.selections)
+        self.assertFalse(attempts)
+
+        untouched, attempts = runner.top_up(NOW, prefix=second, started_tracks=8, refill_when_queued=2)
+        self.assertIs(untouched, second)
+        self.assertFalse(attempts)
+        self.assertEqual(calls, [("Neighbor", 20)])
+        with self.assertRaisesRegex(ValueError, "watermarks"):
+            runner.top_up(NOW, prefix=second, started_tracks=13)
+
+    def test_itunes_search_uses_exact_credits_and_ignores_preview_metadata(self):
+        sample = {"kind":"song", "trackId":12, "artistName":"Seed & Guest", "trackName":"New",
+                  "primaryGenreName":"Christian & Gospel", "trackViewUrl":"https://example.com/song",
+                  "trackTimeMillis":182000, "releaseDate":"2026-11-23T00:00:00Z",
+                  "previewUrl":"https://example.com/preview"}
+        source = ItunesSearch(lambda _: {"results":[sample, {**sample, "trackId":13, "artistName":"Seedier"}]})
+        tracks = source.search_artist("Seed", limit=2)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0].ref, ("itunes-store", "12"))
+        self.assertEqual(tracks[0].duration_seconds, 182)
+        self.assertIsNone(tracks[0].bpm)
+
     def test_chart_duplicate_does_not_hide_the_tracks_catalog_tempo(self):
         a = song("a", "Seed", "Christian", 120)
         b = song("b", "Seed", "Christian", 122)
