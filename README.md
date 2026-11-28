@@ -1,6 +1,6 @@
-# Algorhythm
+# Hyphy Curator
 
-Algorhythm discovers music and curates DJ sets. Give it an artist or musical brief and it proposes an opener and a sequence of related recordings, with the evidence behind each selection.
+Hyphy Curator discovers music and curates DJ sets. Give it an artist or musical brief and it proposes an opener and a sequence of related recordings, with the evidence behind each selection.
 
 - **Catalog adapters** return stable provider references, exact version metadata when available, and source links.
 - **Charts** retain their own genre, market, observation date, and rank. Apple Music's most-played chart and the iTunes Store Dance chart are separate signals.
@@ -15,12 +15,18 @@ Python 3.11 or later is required.
 
 ```sh
 python -m pip install .
-algorhythm chart itunes-dance
-algorhythm chart itunes-christian
-algorhythm artist-radio "Dom Dolla" --artist-id 9b8548a9-5991-42a9-ba96-fe83bd238b7a
-algorhythm plan "play Dom Dolla" --hours 2 --rolling > proposal.json
-algorhythm evaluate proposal.json --expect-genre House --expect-genre "Tech House"
+hyphy-curator chart itunes-dance
+hyphy-curator chart itunes-christian
+hyphy-curator artist-radio "Dom Dolla" --artist-id 9b8548a9-5991-42a9-ba96-fe83bd238b7a
+hyphy-curator plan "play Dom Dolla" --hours 2 --rolling > proposal.json
+hyphy-curator evaluate proposal.json --expect-genre House --expect-genre "Tech House"
 ```
+
+## Upgrade an existing installation
+
+In the virtual environment that runs the curator, install the renamed project from this checkout with `python -m pip install .`. Update scripts that call `algorhythm` to call `hyphy-curator`, and change Python imports from `algorhythm` to `hyphy_curator`. Once those callers have switched, remove the previous distribution with `python -m pip uninstall algorhythm-discovery`.
+
+Saved proposals and rolling checkpoints use JSON schema version 1. Pass an existing proposal to `hyphy-curator evaluate`, or resume a checkpoint with `hyphy-curator plan` and the same brief, rolling options and checkpoint path. The checkpoint carries the queue, search history and cached catalog metadata.
 
 ## Verification
 

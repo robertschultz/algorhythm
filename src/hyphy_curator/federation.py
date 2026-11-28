@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 
-from algorhythm.catalog import CatalogSearchReceipt, CatalogSearchResult
+from hyphy_curator.catalog import CatalogSearchReceipt, CatalogSearchResult
 
 
 class FederatedCatalog:

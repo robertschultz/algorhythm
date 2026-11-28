@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 from urllib.error import URLError
 
-from algorhythm.checkpoint import read_checkpoint, recording, write_checkpoint
-from algorhythm.curation import SetBrief, curate
-from algorhythm.evaluation import compare_proposals, evaluate_proposal
-from algorhythm.rolling import RollingCurator
-from algorhythm.transition_evidence import read_stem_evidence
-from algorhythm.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
+from hyphy_curator.checkpoint import read_checkpoint, recording, write_checkpoint
+from hyphy_curator.curation import SetBrief, curate
+from hyphy_curator.evaluation import compare_proposals, evaluate_proposal
+from hyphy_curator.rolling import RollingCurator
+from hyphy_curator.transition_evidence import read_stem_evidence
+from hyphy_curator.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
                                ListenBrainzRadio, public_catalog_search, resolve_artist)
 
 
@@ -30,7 +30,7 @@ def read_prepared_openers(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="algorhythm", description=__doc__)
+    parser = argparse.ArgumentParser(prog="hyphy-curator", description=__doc__)
     chart_adapters = {
         "apple-music": AppleMostPlayed, "itunes-dance": ItunesDance, "itunes-christian": ItunesChristianGospel,
     }
@@ -122,7 +122,7 @@ def main():
                     output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,
                                     prepared_openers=openers, stem_evidence=stems)
     except (OSError, URLError, TimeoutError, KeyError, TypeError, ValueError) as exc:
-        parser.exit(2, f"Algorhythm: {exc}\n")
+        parser.exit(2, f"Hyphy Curator: {exc}\n")
     serial = asdict(output)
     if discovery_log is not None:
         serial["discovery_searches"] = discovery_log

@@ -3,9 +3,9 @@
 from collections import Counter
 from math import isfinite
 
-from algorhythm.catalog import Recording, normalized
-from algorhythm.curation import genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
-from algorhythm.transition_evidence import StemFit
+from hyphy_curator.catalog import Recording, normalized
+from hyphy_curator.curation import genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
+from hyphy_curator.transition_evidence import StemFit
 
 
 def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8.0):
