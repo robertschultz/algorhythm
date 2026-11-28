@@ -38,6 +38,15 @@ class Recording:
         return frozenset(normalized(name) for name in self.artists)
 
 
+def recording_from_json(row):
+    return Recording(**{
+        **row,
+        "artists": tuple(row["artists"]),
+        "genres": tuple(row.get("genres", ())),
+        "released_on": date.fromisoformat(row["released_on"]) if row.get("released_on") else None,
+    })
+
+
 @dataclass(frozen=True)
 class ChartEntry:
     rank: int

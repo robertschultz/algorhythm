@@ -1,21 +1,16 @@
 """Persist one rolling curation session so a worker can resume its queue."""
 
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import datetime
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
+from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, recording_from_json as recording
 from algorhythm.curation import Selection, SetBrief, SetDirection, SetProposal
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.rolling import RollingCurator
 from algorhythm.transition_evidence import StemFit, read_stem_evidence
-
-
-def recording(row):
-    return Recording(**{**row, "artists":tuple(row["artists"]), "genres":tuple(row.get("genres", ())),
-                        "released_on":date.fromisoformat(row["released_on"]) if row.get("released_on") else None})
 
 
 def write_checkpoint(path, curator, proposal, *, started_tracks=0, searches=()):
@@ -34,6 +29,9 @@ def write_checkpoint(path, curator, proposal, *, started_tracks=0, searches=()):
         "genre_pages":curator.genre_pages,
         "transition_evidence":{"schema_version":1, "pairs":pair_rows},
     }
+    save_provider_state = getattr(curator.search, "checkpoint_state", None)
+    if save_provider_state:
+        payload["provider_state"] = save_provider_state()
     data = json.dumps(payload, default=lambda value:value.isoformat(), allow_nan=False).encode()
     path = Path(path)
     with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as output:
@@ -77,4 +75,7 @@ def read_checkpoint(path, search):
     curator = RollingCurator(brief, radio, search, charts, {row.ref:row for row in catalog},
                              set(payload["searched_artists"]), read_stem_evidence(payload["transition_evidence"]),
                              payload.get("genre_pages", {}))
+    restore_provider_state = getattr(search, "restore_checkpoint_state", None)
+    if restore_provider_state and "provider_state" in payload:
+        restore_provider_state(payload["provider_state"])
     return curator, proposal, started, payload["searches"]

@@ -1,5 +1,6 @@
 """Public Apple chart and ListenBrainz artist-radio adapters."""
 
+from dataclasses import asdict
 from datetime import date, datetime, timezone
 import json
 from math import isfinite
@@ -7,7 +8,7 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording, normalized
+from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording, normalized, recording_from_json
 from algorhythm.federation import FederatedCatalog
 
 ITUNES_DANCE = "https://itunes.apple.com/us/rss/topsongs/limit=50/genre=17/json"
@@ -175,6 +176,21 @@ class ListenBrainzGenres:
     def __init__(self, fetch=get_json):
         self.fetch = fetch
         self.snapshots = {}
+
+    def checkpoint_state(self):
+        return {genre: [asdict(track) for track in tracks] for genre, tracks in self.snapshots.items()}
+
+    def restore_checkpoint_state(self, snapshots):
+        restored = {}
+        for genre, rows in snapshots.items():
+            if not genre or normalized(genre) != genre or len(genre) > 80 or len(rows) > 50:
+                raise ValueError("Invalid saved ListenBrainz genre snapshot.")
+            tracks = tuple(recording_from_json(row) for row in rows)
+            if any(track.source != "musicbrainz" or not MBID.fullmatch(track.recording_id)
+                   or track.genres != (genre,) for track in tracks):
+                raise ValueError("Invalid recording in saved ListenBrainz genre snapshot.")
+            restored[genre] = tracks
+        self.snapshots = restored
 
     def search_genre(self, genre, *, limit, page):
         if type(page) is not int or page < 0 or type(limit) is not int or not 1 <= limit <= 30:

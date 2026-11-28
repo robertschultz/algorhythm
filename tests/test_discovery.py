@@ -71,6 +71,41 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(calls, [("house",0), ("house",1)])
         self.assertEqual(runner.genre_pages, {"house":None})
 
+    def test_checkpoint_resumes_the_same_provider_snapshot_without_refetching(self):
+        ids = [f"0000000{i}-0000-0000-0000-00000000000{i}" for i in range(1,3)]
+        rows = [{"source": "recording", "recording_mbid": identifier, "percent": rank}
+                for identifier, rank in zip(ids, (80,70))]
+        metadata = {identifier: {"recording": {"name": f"Track {index}"}, "artist": {"name": f"Artist {index}"}}
+                    for index, identifier in enumerate(ids, 1)}
+
+        def fetch(url):
+            return rows if "lb-radio/tags?" in url else metadata
+
+        def unexpected_fetch(_url):
+            raise AssertionError("The original provider snapshot should be restored.")
+
+        opening = song("opening", "Seed")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opening,), ())
+        brief = SetBrief("Seed", 450, 150, ("house",))
+        opener = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        first_search = FederatedCatalog({"listenbrainz-tags": ListenBrainzGenres(fetch)})
+        runner = RollingCurator(brief, radio, first_search, searched_artists={"seed"})
+        prefix, searches = runner.refill(NOW, prefix=opener, max_new_tracks=1, search_budget=1, results_per_search=1)
+        self.assertEqual(runner.genre_pages, {"house": 1})
+        self.assertEqual(prefix.selections[-1].recording.recording_id, ids[0])
+        runner.searched_artists.add("artist 1")
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.json"
+            write_checkpoint(path, runner, prefix, started_tracks=1, searches=searches)
+            new_search = FederatedCatalog({"listenbrainz-tags": ListenBrainzGenres(unexpected_fetch)})
+            resumed, saved, started, previous_searches = read_checkpoint(path, new_search)
+            self.assertEqual((saved, started, tuple(previous_searches)), (prefix, 1, searches))
+            actual = resumed.refill(NOW, prefix=saved, max_new_tracks=1, search_budget=1, results_per_search=1)
+            expected = runner.refill(NOW, prefix=prefix, max_new_tracks=1, search_budget=1, results_per_search=1)
+            self.assertEqual(actual, expected)
+            self.assertEqual(actual[0].selections[-1].recording.recording_id, ids[1])
+
     def test_federation_keeps_provider_namespaces_and_continues_during_one_outage(self):
         left = Recording("beatport", "123", "Song A", ("Seed",), "", ("house",))
         right = Recording("apple-music", "123", "Song B", ("Seed",), "", ("house",))

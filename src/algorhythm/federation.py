@@ -18,6 +18,20 @@ class FederatedCatalog:
     def search_genre(self, genre, *, limit, page):
         return self._search("search_genre", genre, limit=limit, page=page)
 
+    def checkpoint_state(self):
+        snapshots = {}
+        for name, adapter in self.providers:
+            save = getattr(adapter, "checkpoint_state", None)
+            if save:
+                snapshots[name] = save()
+        return snapshots
+
+    def restore_checkpoint_state(self, snapshots):
+        for name, adapter in self.providers:
+            restore = getattr(adapter, "restore_checkpoint_state", None)
+            if restore and name in snapshots:
+                restore(snapshots[name])
+
     def _search(self, method, term, *, limit, **options):
         if type(limit) is not int or not 1 <= limit <= 30:
             raise ValueError("Choose a catalog result limit between 1 and 30.")
