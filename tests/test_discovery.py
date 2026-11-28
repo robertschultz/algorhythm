@@ -307,6 +307,48 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "watermarks"):
             runner.top_up(NOW, prefix=second, started_tracks=13)
 
+    def test_refill_expands_to_new_co_credits_discovered_in_catalog_searches(self):
+        opening = song("opening", "Seed")
+        first_link = Recording("fixture", "link1", "Link One", ("Seed", "Collaborator"), "", ("house",))
+        second_link = Recording("fixture", "link2", "Link Two", ("Collaborator", "Another Artist"), "", ("house",))
+        off_brief = Recording("fixture", "pop", "Pop", ("Seed", "Unrelated"), "", ("pop",))
+        first_pick = song("found1", "Collaborator")
+        second_pick = song("found2", "Another Artist")
+        searches = []
+
+        class Search:
+            def search_artist(self, name, *, limit):
+                searches.append(name)
+                return {
+                    "Seed": (first_link, off_brief),
+                    "Collaborator": (first_pick, second_link),
+                    "Another Artist": (second_pick,),
+                }[name]
+
+        brief = SetBrief("Seed", 450, 150, ("house",))
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opening,), ())
+        first = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        runner = RollingCurator(brief, radio, Search())
+        exclusions = frozenset(("seed collaborator link one", "collaborator another artist link two"))
+
+        def refill(prefix):
+            return runner.refill(NOW, prefix=prefix, max_new_tracks=1, search_budget=1,
+                                 excluded_queries=exclusions)
+
+        held, _ = refill(first)
+        self.assertEqual(held.selections, first.selections)
+        second, trace = refill(held)
+        self.assertEqual(second.selections[-1].recording, first_pick)
+        self.assertEqual(trace[0]["relationship"], {
+            "co_credit": "Seed", "source": "fixture", "recording_id": "link1",
+        })
+        final, trace = refill(second)
+        self.assertEqual(final.selections[:2], second.selections)
+        self.assertEqual(final.selections[-1].recording, second_pick)
+        self.assertEqual(trace[0]["relationship"]["recording_id"], "link2")
+        self.assertEqual(searches, ["Seed", "Collaborator", "Another Artist"])
+        self.assertEqual(final.unfilled_seconds, 0)
+
     def test_itunes_search_uses_exact_credits_and_ignores_preview_metadata(self):
         sample = {"kind":"song", "trackId":12, "artistName":"Seed & Guest", "trackName":"New",
                   "primaryGenreName":"Christian & Gospel", "trackViewUrl":"https://example.com/song",

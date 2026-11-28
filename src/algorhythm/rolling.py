@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
 from algorhythm.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
-from algorhythm.curation import SetBrief, SetProposal, curate
+from algorhythm.curation import SetBrief, SetProposal, curate, genre_label, mixed_cut
 from algorhythm.transition_evidence import StemFit
 
 GENRE_REFRESH_INTERVAL = timedelta(minutes=2)
@@ -66,13 +66,39 @@ class RollingCurator:
         for row in reversed(history):
             for name in row.recording.artists:
                 connected_names.setdefault(normalized(name), name)
-        for _, name in self.radio.related_artists:
-            connected_names.setdefault(normalized(name), name)
+        radio_is_fresh = timedelta(0) <= as_of - self.radio.observed_at <= timedelta(days=7)
+        if radio_is_fresh:
+            for _, name in self.radio.related_artists:
+                connected_names.setdefault(normalized(name), name)
         seed_key = normalized(self.brief.artist)
         connected_names.setdefault(seed_key, self.brief.artist)
+        collaborations = {}
+        set_genres = {genre_label(name) for name in draft.direction.genres}
+        if history and set_genres and search_budget:
+            anchors = set(connected_names)
+            recordings = dict(self.catalog)
+            if radio_is_fresh:
+                recordings.update((track.ref, track) for track in self.radio.recordings)
+            for track in recordings.values():
+                shared = anchors & track.credits
+                if (not shared or not track.credits - anchors or mixed_cut(track)
+                        or (track.released_on and track.released_on > as_of.date())
+                        or not set_genres.intersection(genre_label(name) for name in track.genres)):
+                    continue
+                anchor = min(shared, key=lambda name: (-exposure[name], name))
+                for name in track.artists:
+                    key = normalized(name)
+                    if key and key not in anchors:
+                        connected_names.setdefault(key, name)
+                        collaborations.setdefault(key, {
+                            "co_credit": connected_names[anchor],
+                            "source": track.source,
+                            "recording_id": track.recording_id,
+                        })
         needles = sorted(connected_names, key=lambda name: (
             f"artist:{name}" in self.lookup_retry_after,
             bool(history) if name == seed_key else not bool(history),
+            name in collaborations,
             exposure[name],
         ))
         attempts = []
@@ -118,7 +144,10 @@ class RollingCurator:
             if not key or key in self.searched_artists or as_of < self.lookup_retry_after.get(retry_key, as_of):
                 continue
             artist = connected_names[key]
-            if retrieve({"artist":artist}, self.search.search_artist, artist) is None:
+            query = {"artist": artist}
+            if key in collaborations:
+                query["relationship"] = collaborations[key]
+            if retrieve(query, self.search.search_artist, artist) is None:
                 self.lookup_retry_after[retry_key] = as_of + CATALOG_RETRY_INTERVAL
                 continue
             self.lookup_retry_after.pop(retry_key, None)
