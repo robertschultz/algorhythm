@@ -21,6 +21,6 @@ algorhythm plan "play Dom Dolla" --hours 2
 python -m unittest discover -s tests -v
 ```
 
-Use `--artist-id` when you already know the MusicBrainz identity. For a style-constrained plan, pass `--catalog` with a JSON array of `Recording` fields, one or more `--genre` values, and optionally `--target-bpm`. Tracks require explicit matching catalog tags in a style-constrained plan. Artist radio can surface cross-genre tracks, so a broad artist-only plan should be reviewed before playback.
+Use `--artist-id` when you already know the MusicBrainz identity. Pass `--catalog` with a JSON array of `Recording` fields to infer a direction from the artist's distinct catalog tracks. Set `--genre` or `--target-bpm` to give explicit musical direction. The response includes the inferred genres, tempo, and source references. If genre evidence is inconclusive, the plan stays with the requested artist and reports any unfilled time.
 
 The first version supports two public Apple chart feeds and ListenBrainz artist radio. Beatport and Traxsource chart adapters, additional musical features, and benchmark data can use the same catalog contracts. This repository contains source and synthetic tests. Provider responses and listening evidence are gathered separately.

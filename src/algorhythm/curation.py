@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite, log1p
 import re
+from statistics import median
 
 from algorhythm.catalog import ArtistRadio, Chart, Recording, normalized
 
@@ -27,10 +28,23 @@ class Selection:
 
 
 @dataclass(frozen=True)
+class SetDirection:
+    basis: str
+    genres: tuple[str, ...]
+    target_bpm: float | None
+    genre_evidence: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class SetProposal:
     brief: SetBrief
     selections: tuple[Selection, ...]
     unfilled_seconds: int
+    direction: SetDirection
+
+
+HOUSE = ("house", "deep house", "tech house")
+BROAD_GENRES = frozenset(("dance", "electronic", "music", "various", "unknown"))
 
 
 def song_key(track):
@@ -44,6 +58,36 @@ def mixed_cut(track):
                for value in (track.title, track.version or ""))
 
 
+def infer_direction(brief, tracks):
+    if brief.genres:
+        return SetDirection("requested", brief.genres, brief.target_bpm)
+    artist = normalized(brief.artist)
+    families = {}
+    for track in tracks:
+        if artist not in track.credits or mixed_cut(track):
+            continue
+        for label in track.genres:
+            genre = normalized(label)
+            if not genre or genre in BROAD_GENRES:
+                continue
+            family = "house" if genre in HOUSE else genre
+            families.setdefault(family, {}).setdefault(song_key(track), track)
+    rankings = sorted(families, key=lambda genre: (-len(families[genre]), genre))
+    if rankings:
+        best = rankings[0]
+        evidence = list(families[best].values())
+        alternatives = sum(len(families[genre]) for genre in rankings[1:])
+        if len(evidence) >= 2 and len(evidence) >= 2 * alternatives:
+            genres = HOUSE if best == "house" else (best,)
+            tempos = [track.bpm for track in evidence
+                      if track.bpm is not None and isfinite(track.bpm) and 40 <= track.bpm <= 220]
+            bpm = brief.target_bpm if brief.target_bpm is not None else (
+                round(median(tempos), 1) if len(tempos) >= 2 else None
+            )
+            return SetDirection("artist-catalog", genres, bpm, tuple(track.ref for track in evidence))
+    return SetDirection("unresolved", (), brief.target_bpm)
+
+
 def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
            charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = ()) -> SetProposal:
     if not normalized(brief.artist) or brief.duration_seconds <= 0 or brief.lead_seconds <= 0:
@@ -51,7 +95,6 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     if normalized(brief.artist) != normalized(radio.artist):
         raise ValueError("Artist radio must match the set brief.")
     anchor = normalized(brief.artist)
-    genres = {normalized(genre) for genre in brief.genres}
     related = {normalized(name) for _, name in radio.related_artists}
     radio_refs = {track.ref for track in radio.recordings} if timedelta(0) <= as_of - radio.observed_at <= timedelta(days=7) else set()
     if not radio_refs:
@@ -75,11 +118,17 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     pool = {track.ref: track for track in radio.recordings if track.ref in radio_refs}
     pool.update((entry.recording.ref, entry.recording) for chart in active.values() for entry in chart.entries)
     pool.update((track.ref, track) for track in candidates)
+    released = [track for track in pool.values()
+                if not track.released_on or track.released_on <= as_of.date()]
+    direction = infer_direction(brief, released)
+    genres = {normalized(genre) for genre in direction.genres}
     eligible = []
-    for track in pool.values():
+    for track in released:
         affiliation = track.credits & related
         track_genres = {normalized(genre) for genre in track.genres}
-        if mixed_cut(track) or (track.released_on and track.released_on > as_of.date()):
+        if mixed_cut(track):
+            continue
+        if direction.basis == "unresolved" and anchor not in track.credits:
             continue
         if genres and not genres & track_genres:
             continue
@@ -117,7 +166,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             rank, chart = min(chart_ranks[track.ref])
             score += 2 * (101 - rank) / 100
             evidence.append(f"rank {rank} on {chart}")
-        tempo = previous.bpm if previous and previous.bpm is not None else brief.target_bpm
+        tempo = previous.bpm if previous and previous.bpm is not None else direction.target_bpm
         if (tempo is not None and track.bpm is not None
                 and isfinite(tempo) and isfinite(track.bpm)):
             gap = abs(track.bpm - tempo)
@@ -141,4 +190,4 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         counts.update(track.credits)
         eligible = [candidate for candidate in eligible if song_key(candidate) != song_key(track)]
         previous = track
-    return SetProposal(brief, tuple(selected), brief.duration_seconds - offset)
+    return SetProposal(brief, tuple(selected), brief.duration_seconds - offset, direction)

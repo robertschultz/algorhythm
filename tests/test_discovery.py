@@ -15,6 +15,34 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_plain_artist_request_infers_direction_and_ignores_broad_and_mixed_tags(self):
+        house = song("house", "Seed", bpm=122)
+        deep = song("deep", "Seed", "deep house", 126)
+        broad = song("broad", "Seed", "Dance")
+        cut = song("cut", "Seed", "Pop", version="Mixed")
+        related = song("related", "Neighbor", "tech house")
+        pop = song("pop", "Neighbor", "Pop")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio",
+                           (broad, pop), (("neighbor-id", "Neighbor"),))
+        plan = curate(SetBrief("Seed", 300, 150), as_of=NOW, radio=radio,
+                      candidates=(house, deep, broad, cut, related, pop))
+        self.assertEqual(plan.direction.basis, "artist-catalog")
+        self.assertEqual(plan.direction.genres, ("house", "deep house", "tech house"))
+        self.assertEqual(plan.direction.target_bpm, 124)
+        self.assertEqual(set(plan.direction.genre_evidence), {house.ref, deep.ref})
+        self.assertEqual(plan.selections[1].recording.ref, related.ref)
+        self.assertEqual(plan.unfilled_seconds, 0)
+
+    def test_unresolved_style_keeps_related_pop_out_of_the_proposal(self):
+        seed = song("seed", "Seed", "Dance")
+        related = song("related", "Neighbor", "Pop")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio",
+                           (seed, related), (("neighbor-id", "Neighbor"),))
+        plan = curate(SetBrief("Seed", 300, 150), as_of=NOW, radio=radio)
+        self.assertEqual(plan.direction.basis, "unresolved")
+        self.assertEqual([row.recording.ref for row in plan.selections], [seed.ref])
+        self.assertEqual(plan.unfilled_seconds, 150)
+
     def test_alternate_mix_is_distinct_catalog_metadata_but_same_set_song(self):
         a = song("a", "Seed")
         b = Recording(a.source, "b", a.title + " (Extended Mix)", a.artists, a.source_url,
