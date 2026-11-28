@@ -15,6 +15,21 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_consumer_opening_constraint_adjusts_only_first_lead(self):
+        preferred, prepared, neighbor = song("preferred", "Seed"), song("prepared", "Seed"), song("neighbor", "Other")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio",
+                           (preferred, prepared, neighbor), (("other-id", "Other"),),
+                           (("preferred", 200_000),))
+        brief = SetBrief("Seed", 200, 150, ("house",))
+        plan = curate(brief, as_of=NOW, radio=radio, prepared_openers={prepared.ref: 30})
+        self.assertEqual(plan.opening_policy, "consumer-prepared")
+        self.assertEqual(plan.selections[0].recording.ref, prepared.ref)
+        self.assertEqual([row.proposed_lead_seconds for row in plan.selections], [30, 150, 20])
+        self.assertEqual(plan.selections[2].recording.ref, preferred.ref)
+        no_match = curate(brief, as_of=NOW, radio=radio, prepared_openers={neighbor.ref: 30})
+        self.assertEqual(no_match.selections, ())
+        self.assertEqual(no_match.unfilled_seconds, 200)
+
     def test_plain_artist_request_infers_direction_and_ignores_broad_and_mixed_tags(self):
         house = song("house", "Seed", bpm=122)
         deep = song("deep", "Seed", "deep house", 126)

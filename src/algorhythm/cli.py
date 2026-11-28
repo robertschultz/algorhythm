@@ -12,6 +12,19 @@ from algorhythm.curation import SetBrief, curate
 from algorhythm.sources import AppleMostPlayed, ItunesDance, ListenBrainzRadio, resolve_artist
 
 
+def read_prepared_openers(path):
+    payload = json.loads(path.read_bytes())
+    if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+        raise ValueError("Unsupported prepared-opener contract.")
+    result = {}
+    for row in payload["openers"]:
+        ref = row["source"], row["recording_id"]
+        if not all(isinstance(value, str) and value.strip() for value in ref) or ref in result:
+            raise ValueError("Every prepared opener needs a unique provider recording reference.")
+        result[ref] = row["lead_seconds"]
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(prog="algorhythm", description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -28,6 +41,7 @@ def main():
     plan.add_argument("--target-bpm", type=float)
     plan.add_argument("--chart", action="append", choices=("apple-music", "itunes-dance"), default=[])
     plan.add_argument("--catalog", type=Path, help="JSON array of normalized recording metadata")
+    plan.add_argument("--prepared-openers", type=Path, help="Consumer-approved opener IDs and lead windows")
     now = datetime.now(timezone.utc)
     args = parser.parse_args()
     chart_adapters = {"apple-music": AppleMostPlayed, "itunes-dance": ItunesDance}
@@ -52,7 +66,9 @@ def main():
                         "artists": tuple(row["artists"]), "genres": tuple(row.get("genres", ())),
                         "released_on": date.fromisoformat(row["released_on"]) if row.get("released_on") else None,
                     }) for row in fields)
-                output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates)
+                openers = read_prepared_openers(args.prepared_openers) if args.prepared_openers else None
+                output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,
+                                prepared_openers=openers)
     except (OSError, URLError, TimeoutError, KeyError, TypeError, ValueError) as exc:
         parser.exit(2, f"Algorhythm: {exc}\n")
     print(json.dumps(asdict(output), indent=2, default=lambda value: value.isoformat(), allow_nan=False))

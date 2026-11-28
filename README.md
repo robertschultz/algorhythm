@@ -7,7 +7,7 @@ Algorhythm discovers music and curates DJ sets. Give it an artist or musical bri
 - **Relationships** carry listening-based suggestions from ListenBrainz. Documented credits, remix links, and audio similarity can be added as separate evidence.
 - **Curation** uses artist relevance, genre, chart rank, available tempo, and repeat penalties. The reference planner reports how much of the requested duration it can propose.
 
-Afterhours can resolve the proposed recordings against its playback providers and prepare transitions. Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
+The versioned JSON proposal carries each provider and recording ID for Afterhours catalog resolution. Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
 
 ## Run locally
 
@@ -22,5 +22,7 @@ python -m unittest discover -s tests -v
 ```
 
 Use `--artist-id` when you already know the MusicBrainz identity. Pass `--catalog` with a JSON array of `Recording` fields to infer a direction from the artist's distinct catalog tracks. Set `--genre` or `--target-bpm` to give explicit musical direction. The response includes the inferred genres, tempo, and source references. If genre evidence is inconclusive, the plan stays with the requested artist and reports any unfilled time.
+
+Playback consumers can constrain the opener with `--prepared-openers`. The file contains `schema_version: 1` and an `openers` array. Each entry supplies `source`, `recording_id`, and `lead_seconds`. The lead window applies to the first selection. The remaining proposal follows the set brief.
 
 The first version supports two public Apple chart feeds and ListenBrainz artist radio. Beatport and Traxsource chart adapters, additional musical features, and benchmark data can use the same catalog contracts. This repository contains source and synthetic tests. Provider responses and listening evidence are gathered separately.

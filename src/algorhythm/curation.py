@@ -41,6 +41,8 @@ class SetProposal:
     selections: tuple[Selection, ...]
     unfilled_seconds: int
     direction: SetDirection
+    schema_version: int = 1
+    opening_policy: str = "curator"
 
 
 HOUSE = ("house", "deep house", "tech house")
@@ -89,11 +91,15 @@ def infer_direction(brief, tracks):
 
 
 def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
-           charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = ()) -> SetProposal:
+           charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = (),
+           prepared_openers: dict[tuple[str, str], int] | None = None) -> SetProposal:
     if not normalized(brief.artist) or brief.duration_seconds <= 0 or brief.lead_seconds <= 0:
         raise ValueError("A set needs an artist, positive duration and positive lead time.")
     if normalized(brief.artist) != normalized(radio.artist):
         raise ValueError("Artist radio must match the set brief.")
+    if prepared_openers is not None and any(type(seconds) is not int or seconds < 1
+                                            for seconds in prepared_openers.values()):
+        raise ValueError("Prepared openers need positive integer lead windows.")
     anchor = normalized(brief.artist)
     related = {normalized(name) for _, name in radio.related_artists}
     radio_refs = {track.ref for track in radio.recordings} if timedelta(0) <= as_of - radio.observed_at <= timedelta(days=7) else set()
@@ -179,15 +185,24 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
 
     while eligible and offset < brief.duration_seconds:
         considered = [track for track in eligible if anchor in track.credits] if previous is None else eligible
+        if previous is None and prepared_openers is not None:
+            considered = [track for track in considered if track.ref in prepared_openers]
         if not considered:
             break
         track = min(considered, key=lambda candidate: (-ranking(candidate)[0], candidate.ref))
         lead = min(brief.lead_seconds, brief.duration_seconds - offset)
+        reasons = ranking(track)[1]
+        if previous is None and prepared_openers is not None:
+            lead = min(lead, prepared_openers[track.ref])
+            reasons += ("opener supplied by playback consumer",)
         if track.duration_seconds is not None:
             lead = min(lead, int(track.duration_seconds))
-        selected.append(Selection(track, offset, lead, ranking(track)[1]))
+        selected.append(Selection(track, offset, lead, reasons))
         offset += lead
         counts.update(track.credits)
         eligible = [candidate for candidate in eligible if song_key(candidate) != song_key(track)]
         previous = track
-    return SetProposal(brief, tuple(selected), brief.duration_seconds - offset, direction)
+    return SetProposal(
+        brief, tuple(selected), brief.duration_seconds - offset, direction,
+        opening_policy="consumer-prepared" if prepared_openers is not None else "curator",
+    )
