@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,19 +7,12 @@ import unittest
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 from algorhythm.checkpoint import read_checkpoint, write_checkpoint
 from algorhythm.curation import Selection, SetBrief, SetDirection, SetProposal, curate, harmonic_fit, infer_direction, song_key, tempo_fit
-from algorhythm.evaluation import compare_proposals, evaluate_proposal
 from algorhythm.federation import FederatedCatalog
 from algorhythm.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
 from algorhythm.transition_evidence import StemFit, read_stem_evidence
 
-NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
-SEED_ID = "9b8548a9-5991-42a9-ba96-fe83bd238b7a"
-
-
-def song(track_id, artist, genre="house", bpm=124, **kwargs):
-    return Recording("fixture", track_id, "Track " + track_id, (artist,),
-                     "https://example.com/track/" + track_id, (genre,), bpm, **kwargs)
+from catalog_fixtures import NOW, SEED_ID, song
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -445,53 +438,6 @@ class DiscoveryTests(unittest.TestCase):
         stale = curate(brief, as_of=NOW + timedelta(days=8), radio=radio, candidates=candidates)
         self.assertEqual(fresh.selections[-1].recording, neighbor)
         self.assertEqual(stale.selections[-1].recording, unrelated)
-
-    def test_independent_scorecard_measures_drift_and_rejects_a_gap(self):
-        first = song("first", "Seed", "house", 120)
-        second = song("second", "Other", "Pop", 150)
-        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (first, second), ())
-        proposal = asdict(curate(SetBrief("Seed", 300, 150), as_of=NOW, radio=radio))
-        proposal["selections"] = list(proposal["selections"])
-        proposal["selections"].append({
-            "offset_seconds":150, "proposed_lead_seconds":150, "recording":asdict(second),
-        })
-        proposal["unfilled_seconds"] = 0
-        report = evaluate_proposal(proposal, ["House"])
-        self.assertEqual(report["genre"]["outside_brief_seconds"], 150)
-        self.assertEqual(report["tempo"]["pairs_over_tolerance"], 1)
-        proposal["selections"][1]["offset_seconds"] = 160
-        with self.assertRaisesRegex(ValueError, "contiguous"):
-            evaluate_proposal(proposal, ["House"])
-
-    def test_paired_scorecard_counts_tempo_jumps_hidden_by_missing_bpm(self):
-        brief = SetBrief("Seed", 450, 150, ("house",))
-        direction = SetDirection("requested", brief.genres, None)
-        opening = song("opening", "Seed", bpm=120)
-        later = song("later", "Neighbor", bpm=150)
-
-        def proposal(bpm):
-            middle = song("middle", "Other", bpm=bpm)
-            selections = tuple(Selection(track, i * 150, 150, ()) for i, track in enumerate((opening, middle, later)))
-            raw = asdict(SetProposal(brief, selections, 0, direction))
-            raw["selections"] = list(raw["selections"])
-            return raw
-
-        baseline = proposal(None)
-        candidate = proposal(134)
-        report = compare_proposals(baseline, candidate, iter(("house",)))
-        baseline_tempo = report["baseline"]["tempo"]
-        candidate_tempo = report["candidate"]["tempo"]
-        self.assertIsNone(baseline_tempo["pairs_over_tolerance_after_pulse_check"])
-        self.assertEqual(baseline_tempo["pairs_without_known_bpm"], 2)
-        self.assertEqual(baseline_tempo["known_steps_across_missing_tracks"], 1)
-        self.assertEqual(baseline_tempo["known_steps_over_tolerance_after_pulse_check"], 1)
-        self.assertEqual(candidate_tempo["pairs_without_known_bpm"], 0)
-        self.assertEqual(candidate_tempo["known_steps_across_missing_tracks"], 0)
-        self.assertEqual(candidate_tempo["pairs_over_tolerance_after_pulse_check"], 2)
-        self.assertEqual(report["candidate"]["genre"]["in_brief_seconds"], 450)
-        candidate["brief"]["lead_seconds"] = 60
-        with self.assertRaisesRegex(ValueError, "same artist"):
-            compare_proposals(baseline, candidate)
 
     def test_consumer_opening_constraint_adjusts_only_first_lead(self):
         preferred, prepared, neighbor = song("preferred", "Seed"), song("prepared", "Seed"), song("neighbor", "Other")
