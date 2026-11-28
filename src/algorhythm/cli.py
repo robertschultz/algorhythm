@@ -9,6 +9,7 @@ from urllib.error import URLError
 
 from algorhythm.catalog import Recording
 from algorhythm.curation import SetBrief, curate
+from algorhythm.evaluation import evaluate_proposal
 from algorhythm.sources import AppleMostPlayed, ItunesDance, ListenBrainzRadio, resolve_artist
 
 
@@ -32,6 +33,10 @@ def main():
     chart.add_argument("source", choices=("apple-music", "itunes-dance"))
     radio = subcommands.add_parser("artist-radio")
     plan = subcommands.add_parser("plan")
+    evaluation = subcommands.add_parser("evaluate")
+    evaluation.add_argument("proposal", type=Path)
+    evaluation.add_argument("--expect-genre", action="append", default=[])
+    evaluation.add_argument("--tempo-tolerance-percent", type=float, default=8.0)
     for command in (radio, plan):
         command.add_argument("artist")
         command.add_argument("--artist-id", help="Use an already resolved MusicBrainz artist identifier")
@@ -46,6 +51,11 @@ def main():
     args = parser.parse_args()
     chart_adapters = {"apple-music": AppleMostPlayed, "itunes-dance": ItunesDance}
     try:
+        if args.command == "evaluate":
+            result = evaluate_proposal(json.loads(args.proposal.read_bytes()), args.expect_genre,
+                                       tempo_tolerance_percent=args.tempo_tolerance_percent)
+            print(json.dumps(result, indent=2, allow_nan=False))
+            return
         if args.command == "chart":
             output = chart_adapters[args.source]().chart(now)
         else:

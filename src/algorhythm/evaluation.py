@@ -1,0 +1,99 @@
+"""Reproducible checks of set proposals against an independent genre brief."""
+
+from collections import Counter
+from math import isfinite
+
+from algorhythm.catalog import Recording, normalized
+from algorhythm.curation import mixed_cut, song_key
+
+
+def known_bpm(track):
+    value = track.bpm
+    return value if type(value) in (int, float) and isfinite(value) and 40 <= value <= 300 else None
+
+
+def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8.0):
+    schema = proposal.get("schema_version", 1)
+    if type(schema) is not int or schema != 1:
+        raise ValueError("Unsupported set proposal schema.")
+    if not isfinite(tempo_tolerance_percent) or tempo_tolerance_percent <= 0:
+        raise ValueError("Tempo tolerance needs a positive percentage.")
+    brief = proposal["brief"]
+    target = brief["duration_seconds"]
+    if type(target) is not int or target < 1:
+        raise ValueError("The proposal needs a positive whole-second target.")
+    picks = proposal["selections"]
+    if not isinstance(picks, list):
+        raise ValueError("The proposal must include an ordered selections array.")
+    expected = {normalized(label) for label in expected_genres if normalized(label)}
+    anchor = normalized(brief["artist"])
+    genre_times = Counter()
+    artists = Counter()
+    references = Counter()
+    songs = Counter()
+    tempo_jumps = []
+    offset = 0
+    unknown_tempo = mixed_cuts = adjacent_repeats = 0
+    previous = None
+    opening_matches = None
+    for pick in picks:
+        recording = pick["recording"]
+        track = Recording(**recording)
+        start, lead = pick["offset_seconds"], pick["proposed_lead_seconds"]
+        if type(start) is not int or start != offset or type(lead) is not int or lead < 1:
+            raise ValueError("The proposal timeline must be contiguous with positive lead times.")
+        offset += lead
+        if offset > target:
+            raise ValueError("The proposal exceeds the requested duration.")
+        if previous is None:
+            opening_matches = anchor in track.credits
+        references[track.ref] += 1
+        songs[song_key(track)] += 1
+        artists.update(track.credits)
+        mixed_cuts += bool(mixed_cut(track))
+        tags = {normalized(tag) for tag in track.genres if normalized(tag)}
+        if expected:
+            category = "unknown" if not tags else "in_brief" if expected & tags else "outside_brief"
+            genre_times[category] += lead
+        bpm = known_bpm(track)
+        unknown_tempo += bpm is None
+        if previous:
+            adjacent_repeats += bool(track.credits & previous.credits)
+            prior_bpm = known_bpm(previous)
+            if bpm is not None and prior_bpm is not None:
+                gap = abs(prior_bpm / bpm - 1) * 100
+                tempo_jumps.append(gap)
+        previous = track
+    unfilled = proposal["unfilled_seconds"]
+    if type(unfilled) is not int or unfilled != target - offset:
+        raise ValueError("Unfilled time does not match the proposal timeline.")
+
+    return {
+        "scope": "proposed-sequence-metadata",
+        "target_seconds": target,
+        "proposed_seconds": offset,
+        "unfilled_seconds": unfilled,
+        "tracks": len(picks),
+        "opener_matches_requested_artist": opening_matches,
+        "genre": {
+            "expected": sorted(expected),
+            "in_brief_seconds": genre_times["in_brief"],
+            "outside_brief_seconds": genre_times["outside_brief"],
+            "unknown_seconds": genre_times["unknown"],
+        } if expected else None,
+        "variety": {
+            "distinct_credited_artists": len(artists),
+            "most_appearances_by_one_artist": max(artists.values(), default=0),
+            "adjacent_pairs_sharing_a_credit": adjacent_repeats,
+            "repeat_recording_references": sum(count - 1 for count in references.values()),
+            "repeat_song_keys": sum(count - 1 for count in songs.values()),
+            "continuous_mix_cuts": mixed_cuts,
+        },
+        "tempo": {
+            "tracks_without_known_bpm": unknown_tempo,
+            "pairs_with_known_bpm": len(tempo_jumps),
+            "max_incoming_adjustment_percent": round(max(tempo_jumps), 2) if tempo_jumps else None,
+            "pairs_over_tolerance": sum(gap > tempo_tolerance_percent for gap in tempo_jumps) if tempo_jumps else None,
+            "tolerance_percent": tempo_tolerance_percent,
+        },
+    }

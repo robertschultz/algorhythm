@@ -18,11 +18,14 @@ python -m pip install .
 algorhythm chart itunes-dance
 algorhythm artist-radio "Dom Dolla" --artist-id 9b8548a9-5991-42a9-ba96-fe83bd238b7a
 algorhythm plan "play Dom Dolla" --hours 2
+algorhythm evaluate proposal.json --expect-genre House --expect-genre "Tech House"
 python -m unittest discover -s tests -v
 ```
 
 Use `--artist-id` when you already know the MusicBrainz identity. Pass `--catalog` with a JSON array of `Recording` fields to infer a direction from the artist's distinct catalog tracks. Set `--genre` or `--target-bpm` to give explicit musical direction. The response includes the inferred genres, tempo, and source references. If genre evidence is inconclusive, the plan stays with the requested artist and reports any unfilled time.
 
 Playback consumers can constrain the opener with `--prepared-openers`. The file contains `schema_version: 1` and an `openers` array. Each entry supplies `source`, `recording_id`, and `lead_seconds`. The lead window applies to the first selection. The remaining proposal follows the set brief.
+
+The scorecard uses the evaluator's expected genres and reports missing genre and tempo evidence alongside variety, duration coverage, and adjacent tempo changes. It scores the proposal's metadata and timeline.
 
 The first version supports two public Apple chart feeds and ListenBrainz artist radio. Beatport and Traxsource chart adapters, additional musical features, and benchmark data can use the same catalog contracts. This repository contains source and synthetic tests. Provider responses and listening evidence are gathered separately.

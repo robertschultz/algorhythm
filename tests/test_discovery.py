@@ -1,8 +1,10 @@
 from datetime import date, datetime, timedelta, timezone
+from dataclasses import asdict
 import unittest
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 from algorhythm.curation import SetBrief, curate, song_key
+from algorhythm.evaluation import evaluate_proposal
 from algorhythm.sources import ItunesDance, resolve_artist
 
 NOW = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
@@ -15,6 +17,23 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_independent_scorecard_measures_drift_and_rejects_a_gap(self):
+        first = song("first", "Seed", "house", 120)
+        second = song("second", "Other", "Pop", 150)
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (first, second), ())
+        proposal = asdict(curate(SetBrief("Seed", 300, 150), as_of=NOW, radio=radio))
+        proposal["selections"] = list(proposal["selections"])
+        proposal["selections"].append({
+            "offset_seconds":150, "proposed_lead_seconds":150, "recording":asdict(second),
+        })
+        proposal["unfilled_seconds"] = 0
+        report = evaluate_proposal(proposal, ["House"])
+        self.assertEqual(report["genre"]["outside_brief_seconds"], 150)
+        self.assertEqual(report["tempo"]["pairs_over_tolerance"], 1)
+        proposal["selections"][1]["offset_seconds"] = 160
+        with self.assertRaisesRegex(ValueError, "contiguous"):
+            evaluate_proposal(proposal, ["House"])
+
     def test_consumer_opening_constraint_adjusts_only_first_lead(self):
         preferred, prepared, neighbor = song("preferred", "Seed"), song("prepared", "Seed"), song("neighbor", "Other")
         radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio",
