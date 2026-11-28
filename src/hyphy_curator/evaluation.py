@@ -3,7 +3,7 @@
 from collections import Counter
 from math import isfinite
 
-from hyphy_curator.catalog import Recording, normalized
+from hyphy_curator._vendor.hyphy_providers.catalog import Recording, normalized
 from hyphy_curator.curation import genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
 from hyphy_curator.transition_evidence import StemFit
 

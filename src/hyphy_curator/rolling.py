@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
-from hyphy_curator.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
+from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
 from hyphy_curator.curation import SetBrief, SetProposal, curate, genre_label, mixed_cut
 from hyphy_curator.transition_evidence import StemFit
 

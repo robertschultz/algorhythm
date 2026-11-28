@@ -15,3 +15,7 @@ hyphy-curator = "hyphy_curator.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"hyphy_curator._vendor" = ["PROVIDERS.json"]
+"hyphy_curator._vendor.hyphy_providers" = ["LICENSE-curator"]

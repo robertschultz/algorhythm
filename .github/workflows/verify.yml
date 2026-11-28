@@ -19,6 +19,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip wheel --no-deps --wheel-dir dist .
+      - run: python -B scripts/verify_providers.py --wheel dist/*.whl
       - run: python -m pip install --no-index dist/*.whl
       - run: hyphy-curator plan --help
       - run: python -m unittest discover -s tests -v
