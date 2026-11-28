@@ -9,7 +9,7 @@ from algorhythm.checkpoint import read_checkpoint, write_checkpoint
 from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.federation import FederatedCatalog
-from algorhythm.rolling import RollingCurator
+from algorhythm.rolling import GENRE_REFRESH_INTERVAL, RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
 from algorhythm.transition_evidence import StemFit, read_stem_evidence
 
@@ -127,6 +127,51 @@ class DiscoveryTests(unittest.TestCase):
         result = search.search_artist("Seed", limit=2)
         self.assertEqual(result.recordings, (right,))
         self.assertEqual([row.status for row in result.receipts], ["unavailable", "searched"])
+
+    def test_exhausted_genre_resamples_and_preserves_all_previously_selected_tracks(self):
+        ids = [f"0000000{i}-0000-0000-0000-00000000000{i}" for i in range(1, 4)]
+        snapshots = iter((ids[:1], ids[:2], ids[1:]))
+        requests = []
+        metadata = {identifier: {"recording": {"name": f"Track {index}"}, "artist": {"name": f"Artist {index}"}}
+                    for index, identifier in enumerate(ids, 1)}
+
+        def fetch(url):
+            if "lb-radio/tags?" in url:
+                requests.append(url)
+                return [{"source": "recording", "recording_mbid": identifier, "percent": 80 - i}
+                        for i, identifier in enumerate(next(snapshots))]
+            return metadata
+
+        opening = song("opening", "Seed")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opening,), ())
+        brief = SetBrief("Seed", 600, 150, ("house",))
+        opener = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        search = FederatedCatalog({"listenbrainz-tags": ListenBrainzGenres(fetch)})
+        runner = RollingCurator(brief, radio, search, searched_artists={"seed", "artist 1", "artist 2"})
+
+        def refill(curator, prefix, at=NOW):
+            return curator.refill(at, prefix=prefix, max_new_tracks=1, search_budget=1, results_per_search=2)
+
+        first, _ = refill(runner, opener)
+        self.assertEqual(first.selections[-1].recording.recording_id, ids[0])
+        self.assertEqual(refill(runner, first)[0], first)
+        second, discovery = refill(runner, first)
+        self.assertTrue(discovery[0]["refresh"])
+        self.assertEqual(second.selections[-1].recording.recording_id, ids[1])
+        self.assertEqual(refill(runner, second)[0], second)
+        self.assertEqual(len(requests), 2)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.json"
+            write_checkpoint(path, runner, second, started_tracks=1)
+            new_search = FederatedCatalog({"listenbrainz-tags": ListenBrainzGenres(fetch)})
+            resumed, saved, _, _ = read_checkpoint(path, new_search)
+            self.assertEqual(refill(resumed, saved), (second, ()))
+            final, _ = refill(resumed, saved, at=NOW + GENRE_REFRESH_INTERVAL)
+            self.assertEqual(final.selections[:len(second.selections)], second.selections)
+            self.assertEqual(final.selections[-1].recording.recording_id, ids[2])
+            self.assertEqual(final.unfilled_seconds, 0)
+        self.assertEqual(len(requests), 3)
 
     def test_rolling_checkpoint_preserves_queue_and_catalog_search_memory(self):
         first = song("first", "Seed", released_on=date(2026, 11, 1))

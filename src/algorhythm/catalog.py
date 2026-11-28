@@ -103,3 +103,7 @@ class CatalogSearchSource(Protocol):
 
 class GenreSearchSource(Protocol):
     def search_genre(self, genre: str, *, limit: int, page: int) -> tuple[Recording, ...] | CatalogSearchResult: ...
+
+
+class RefreshableGenreSource(GenreSearchSource, Protocol):
+    def refresh_genre(self, genre: str, *, limit: int) -> tuple[Recording, ...] | CatalogSearchResult: ...

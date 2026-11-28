@@ -203,6 +203,13 @@ class ListenBrainzGenres:
         start = page * limit
         return self.snapshots[term][start:start + limit]
 
+    def refresh_genre(self, genre, *, limit):
+        term = normalized(genre)
+        if not term or len(term) > 80 or type(limit) is not int or not 1 <= limit <= 30:
+            raise ValueError("Supply a valid catalog genre and result limit.")
+        self.snapshots[term] = self.snapshot(term)
+        return self.snapshots[term][:limit]
+
     def snapshot(self, genre):
         observed = datetime.now(timezone.utc).isoformat()
         url = LISTENBRAINZ + "lb-radio/tags?" + urlencode({

@@ -18,6 +18,13 @@ class FederatedCatalog:
     def search_genre(self, genre, *, limit, page):
         return self._search("search_genre", genre, limit=limit, page=page)
 
+    @property
+    def supports_genre_refresh(self):
+        return any(callable(getattr(adapter, "refresh_genre", None)) for _, adapter in self.providers)
+
+    def refresh_genre(self, genre, *, limit):
+        return self._search("refresh_genre", genre, limit=limit)
+
     def checkpoint_state(self):
         snapshots = {}
         for name, adapter in self.providers:

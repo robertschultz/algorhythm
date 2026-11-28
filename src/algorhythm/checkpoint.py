@@ -27,6 +27,7 @@ def write_checkpoint(path, curator, proposal, *, started_tracks=0, searches=()):
         "catalog":[asdict(track) for track in curator.catalog.values()],
         "searched_artists":sorted(curator.searched_artists), "searches":list(searches),
         "genre_pages":curator.genre_pages,
+        "genre_refresh_after":curator.genre_refresh_after,
         "transition_evidence":{"schema_version":1, "pairs":pair_rows},
     }
     save_provider_state = getattr(curator.search, "checkpoint_state", None)
@@ -74,7 +75,9 @@ def read_checkpoint(path, search):
     catalog = [recording(row) for row in payload["catalog"]]
     curator = RollingCurator(brief, radio, search, charts, {row.ref:row for row in catalog},
                              set(payload["searched_artists"]), read_stem_evidence(payload["transition_evidence"]),
-                             payload.get("genre_pages", {}))
+                             payload.get("genre_pages", {}),
+                             {genre: datetime.fromisoformat(value)
+                              for genre, value in payload.get("genre_refresh_after", {}).items()})
     restore_provider_state = getattr(search, "restore_checkpoint_state", None)
     if restore_provider_state and "provider_state" in payload:
         restore_provider_state(payload["provider_state"])

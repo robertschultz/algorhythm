@@ -2,11 +2,13 @@
 
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from algorhythm.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
 from algorhythm.curation import SetBrief, SetProposal, curate
 from algorhythm.transition_evidence import StemFit
+
+GENRE_REFRESH_INTERVAL = timedelta(minutes=2)
 
 
 @dataclass
@@ -19,6 +21,7 @@ class RollingCurator:
     searched_artists: set[str] = field(default_factory=set)
     stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] = field(default_factory=dict)
     genre_pages: dict[str, int | None] = field(default_factory=dict)
+    genre_refresh_after: dict[str, datetime] = field(default_factory=dict)
 
     def top_up(self, as_of: datetime, *, prefix: SetProposal | None = None, started_tracks: int = 0,
                refill_when_queued: int = 2, target_queued: int = 6, search_budget: int = 3,
@@ -71,8 +74,14 @@ class RollingCurator:
         ))
         attempts = []
         genre_search = getattr(self.search, "search_genre", None)
-        genres = [genre for genre in draft.direction.genres
-                  if self.genre_pages.get(genre, 0) is not None] if genre_search else []
+        genre_refresh = getattr(self.search, "refresh_genre", None)
+        if not getattr(self.search, "supports_genre_refresh", True):
+            genre_refresh = None
+        genres = [
+            genre for genre in draft.direction.genres
+            if self.genre_pages.get(genre, 0) is not None
+            or (genre_refresh and as_of >= self.genre_refresh_after.get(genre, as_of))
+        ] if genre_search else []
         artist_budget = search_budget - bool(genres and search_budget > 1 and history)
 
         def retrieve(query, operation, term, **kwargs):
@@ -111,9 +120,17 @@ class RollingCurator:
                     return draft, tuple(attempts)
 
         if genres and len(attempts) < search_budget:
-            genre = min(genres, key=lambda name:self.genre_pages.get(name, 0))
+            genre = min(genres, key=lambda name: (
+                self.genre_pages.get(name, 0) is None, self.genre_pages.get(name, 0) or 0,
+            ))
             page = self.genre_pages.get(genre, 0)
-            found = retrieve({"genre":genre,"page":page}, genre_search, genre, page=page)
+            if page is None:
+                found = retrieve({"genre":genre,"page":0,"refresh":True}, genre_refresh, genre)
+                if found is not None:
+                    self.genre_refresh_after[genre] = as_of + GENRE_REFRESH_INTERVAL
+                page = 0
+            else:
+                found = retrieve({"genre":genre,"page":page}, genre_search, genre, page=page)
             if found is not None:
                 self.genre_pages[genre] = page + 1 if found else None
                 draft = plan()
