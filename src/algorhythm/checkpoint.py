@@ -31,6 +31,7 @@ def write_checkpoint(path, curator, proposal, *, started_tracks=0, searches=()):
         "radio":asdict(curator.radio), "charts":[asdict(chart) for chart in curator.charts],
         "catalog":[asdict(track) for track in curator.catalog.values()],
         "searched_artists":sorted(curator.searched_artists), "searches":list(searches),
+        "genre_pages":curator.genre_pages,
         "transition_evidence":{"schema_version":1, "pairs":pair_rows},
     }
     data = json.dumps(payload, default=lambda value:value.isoformat(), allow_nan=False).encode()
@@ -74,5 +75,6 @@ def read_checkpoint(path, search):
     }) for row in payload["charts"])
     catalog = [recording(row) for row in payload["catalog"]]
     curator = RollingCurator(brief, radio, search, charts, {row.ref:row for row in catalog},
-                             set(payload["searched_artists"]), read_stem_evidence(payload["transition_evidence"]))
+                             set(payload["searched_artists"]), read_stem_evidence(payload["transition_evidence"]),
+                             payload.get("genre_pages", {}))
     return curator, proposal, started, payload["searches"]

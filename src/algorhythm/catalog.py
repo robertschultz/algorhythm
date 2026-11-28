@@ -64,6 +64,19 @@ class ArtistRadio:
     listen_counts: tuple[tuple[str, int], ...] = ()
 
 
+@dataclass(frozen=True)
+class CatalogSearchReceipt:
+    provider: str
+    status: str
+    candidates: int
+
+
+@dataclass(frozen=True)
+class CatalogSearchResult:
+    recordings: tuple[Recording, ...]
+    receipts: tuple[CatalogSearchReceipt, ...]
+
+
 class ChartSource(Protocol):
     def chart(self, observed_at: datetime) -> Chart: ...
 
@@ -73,4 +86,8 @@ class ArtistDiscoverySource(Protocol):
 
 
 class CatalogSearchSource(Protocol):
-    def search_artist(self, artist: str, *, limit: int) -> tuple[Recording, ...]: ...
+    def search_artist(self, artist: str, *, limit: int) -> tuple[Recording, ...] | CatalogSearchResult: ...
+
+
+class GenreSearchSource(Protocol):
+    def search_genre(self, genre: str, *, limit: int, page: int) -> tuple[Recording, ...] | CatalogSearchResult: ...

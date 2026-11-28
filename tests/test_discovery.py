@@ -8,6 +8,7 @@ from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
 from algorhythm.checkpoint import read_checkpoint, write_checkpoint
 from algorhythm.curation import SetBrief, curate, harmonic_fit, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
+from algorhythm.federation import FederatedCatalog
 from algorhythm.rolling import RollingCurator
 from algorhythm.sources import ItunesDance, ItunesSearch, resolve_artist
 from algorhythm.transition_evidence import StemFit, read_stem_evidence
@@ -22,6 +23,55 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_refill_uses_genre_pages_when_the_artist_frontier_is_exhausted(self):
+        opener = song("opener", "Seed")
+        next_track = song("next", "New artist")
+        calls = []
+
+        class Search:
+            def search_artist(self, *_args, **_kwargs):
+                raise AssertionError("The artist was already searched.")
+
+            def search_genre(self, genre, *, limit, page):
+                calls.append((genre, page))
+                return (next_track,) if page == 0 else ()
+
+        brief = SetBrief("Seed", 450, 150, ("house",))
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "https://example.com/radio", (opener,), ())
+        first = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        runner = RollingCurator(brief, radio, Search(), searched_artists={"seed"})
+        second, trace = runner.refill(NOW, prefix=first, max_new_tracks=1, search_budget=1)
+        self.assertEqual(second.selections[1].recording, next_track)
+        self.assertEqual(trace[0]["page"], 0)
+        self.assertEqual(runner.genre_pages, {"house":1})
+        runner.searched_artists.add("new artist")
+        final, _ = runner.refill(NOW, prefix=second, max_new_tracks=1, search_budget=1)
+        self.assertEqual(final.selections, second.selections)
+        self.assertEqual(calls, [("house",0), ("house",1)])
+        self.assertEqual(runner.genre_pages, {"house":None})
+
+    def test_federation_keeps_provider_namespaces_and_continues_during_one_outage(self):
+        left = Recording("beatport", "123", "Song A", ("Seed",), "", ("house",))
+        right = Recording("apple-music", "123", "Song B", ("Seed",), "", ("house",))
+
+        class Search:
+            def __init__(self, track):
+                self.track = track
+
+            def search_artist(self, *_args, **_kwargs):
+                if self.track is None:
+                    raise OSError("simulated outage")
+                return (self.track,)
+
+        left_source = Search(left)
+        search = FederatedCatalog({"beatport":left_source,"apple-music":Search(right)})
+        result = search.search_artist("Seed", limit=2)
+        self.assertEqual([track.ref for track in result.recordings], [left.ref, right.ref])
+        left_source.track = None
+        result = search.search_artist("Seed", limit=2)
+        self.assertEqual(result.recordings, (right,))
+        self.assertEqual([row.status for row in result.receipts], ["unavailable", "searched"])
+
     def test_rolling_checkpoint_preserves_queue_and_catalog_search_memory(self):
         first = song("first", "Seed", released_on=date(2026, 11, 1))
         later = song("second", "Other")

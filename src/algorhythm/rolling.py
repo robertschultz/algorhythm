@@ -1,10 +1,10 @@
 """Incremental queue curation with bounded, replaceable catalog searches."""
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
-from algorhythm.catalog import ArtistRadio, CatalogSearchSource, Chart, Recording, normalized
+from algorhythm.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
 from algorhythm.curation import SetBrief, SetProposal, curate
 from algorhythm.transition_evidence import StemFit
 
@@ -18,6 +18,7 @@ class RollingCurator:
     catalog: dict[tuple[str, str], Recording] = field(default_factory=dict)
     searched_artists: set[str] = field(default_factory=set)
     stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] = field(default_factory=dict)
+    genre_pages: dict[str, int | None] = field(default_factory=dict)
 
     def top_up(self, as_of: datetime, *, prefix: SetProposal | None = None, started_tracks: int = 0,
                refill_when_queued: int = 2, target_queued: int = 6, search_budget: int = 3,
@@ -69,22 +70,51 @@ class RollingCurator:
             exposure[name],
         ))
         attempts = []
+        genre_search = getattr(self.search, "search_genre", None)
+        genres = [genre for genre in draft.direction.genres
+                  if self.genre_pages.get(genre, 0) is not None] if genre_search else []
+        artist_budget = search_budget - bool(genres and search_budget > 1 and history)
+
+        def retrieve(query, operation, term, **kwargs):
+            try:
+                found = operation(term, limit=results_per_search, **kwargs)
+            except (OSError, ValueError, KeyError) as exc:
+                attempts.append({**query, "status":"provider-error", "error":type(exc).__name__})
+                return None
+            evidence = {}
+            if isinstance(found, CatalogSearchResult):
+                evidence = {"providers":[asdict(row) for row in found.receipts]}
+                if all(row.status != "searched" for row in found.receipts):
+                    status = "unsupported" if all(row.status == "unsupported" for row in found.receipts) else "provider-error"
+                    attempts.append({**query, "status":status, **evidence})
+                    return () if status == "unsupported" else None
+                incomplete = any(row.status == "unavailable" for row in found.receipts)
+                found = found.recordings
+                if not found and incomplete and "genre" in query:
+                    attempts.append({**query, "status":"provider-error", **evidence})
+                    return None
+            for track in found:
+                self.catalog.setdefault(track.ref, track)
+            attempts.append({**query, "status":"searched", "candidates":len(found), **evidence})
+            return found
+
         for key in needles:
-            if len(attempts) >= search_budget:
+            if len(attempts) >= artist_budget:
                 break
             if not key or key in self.searched_artists:
                 continue
             artist = connected_names[key]
-            try:
-                found = self.search.search_artist(artist, limit=results_per_search)
-            except (OSError, ValueError, KeyError) as exc:
-                attempts.append({"artist":artist, "status":"provider-error", "error":type(exc).__name__})
-                continue
-            self.searched_artists.add(key)
-            for track in found:
-                self.catalog.setdefault(track.ref, track)
-            attempts.append({"artist":artist, "status":"searched", "candidates":len(found)})
-            draft = plan()
-            if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
-                break
+            if retrieve({"artist":artist}, self.search.search_artist, artist) is not None:
+                self.searched_artists.add(key)
+                draft = plan()
+                if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
+                    return draft, tuple(attempts)
+
+        if genres and len(attempts) < search_budget:
+            genre = min(genres, key=lambda name:self.genre_pages.get(name, 0))
+            page = self.genre_pages.get(genre, 0)
+            found = retrieve({"genre":genre,"page":page}, genre_search, genre, page=page)
+            if found is not None:
+                self.genre_pages[genre] = page + 1 if found else None
+                draft = plan()
         return draft, tuple(attempts)
