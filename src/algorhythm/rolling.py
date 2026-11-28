@@ -34,13 +34,16 @@ class RollingCurator:
 
     def refill(self, as_of: datetime, *, prefix: SetProposal | None = None,
                max_new_tracks: int = 4, search_budget: int = 3, results_per_search: int = 20,
-               prepared_openers: dict[tuple[str, str], int] | None = None):
+               prepared_openers: dict[tuple[str, str], int] | None = None,
+               excluded_queries: frozenset[str] = frozenset()):
         if not 0 <= search_budget <= 10 or not 1 <= results_per_search <= 30:
             raise ValueError("Catalog search needs a bounded budget and result size.")
 
         def plan():
+            records = tuple(track for track in self.catalog.values()
+                            if normalized(" ".join((*track.artists, track.title))) not in excluded_queries)
             return curate(self.brief, as_of=as_of, radio=self.radio, charts=self.charts,
-                          candidates=tuple(self.catalog.values()), prefix=prefix,
+                          candidates=records, prefix=prefix,
                           max_new_tracks=max_new_tracks, prepared_openers=prepared_openers)
 
         draft = plan()
