@@ -56,10 +56,13 @@ def genre_label(value):
     return normalized(value.replace("&", " and "))
 
 
+def valid_bpm(value):
+    return type(value) in (int, float) and isfinite(value) and 40 <= value <= 300
+
+
 def tempo_fit(reference, incoming):
     """Compare plausible pulse rates; actual beat grids still require verification."""
-    if any(type(value) not in (int, float) or not isfinite(value) or not 40 <= value <= 300
-           for value in (reference, incoming)):
+    if not valid_bpm(reference) or not valid_bpm(incoming):
         return None
     raw = abs(reference / incoming - 1) * 100
     gap, factor = min((abs(reference / (incoming * factor) - 1) * 100, factor)
@@ -91,7 +94,11 @@ def infer_direction(brief, tracks):
             if not genre or genre in BROAD_GENRES:
                 continue
             family = next((name for name, labels in GENRE_FAMILIES.items() if genre in labels), genre)
-            families.setdefault(family, {}).setdefault(song_key(track), track)
+            songs = families.setdefault(family, {})
+            key = song_key(track)
+            previous = songs.get(key)
+            if previous is None or (not valid_bpm(previous.bpm) and valid_bpm(track.bpm)):
+                songs[key] = track
     rankings = sorted(families, key=lambda genre: (-len(families[genre]), genre))
     if rankings:
         best = rankings[0]
@@ -99,8 +106,7 @@ def infer_direction(brief, tracks):
         alternatives = sum(len(families[genre]) for genre in rankings[1:])
         if len(evidence) >= 2 and len(evidence) >= 2 * alternatives:
             genres = GENRE_FAMILIES.get(best, (best,))
-            tempos = [track.bpm for track in evidence
-                      if track.bpm is not None and isfinite(track.bpm) and 40 <= track.bpm <= 220]
+            tempos = [track.bpm for track in evidence if valid_bpm(track.bpm) and track.bpm <= 220]
             bpm = brief.target_bpm if brief.target_bpm is not None else (
                 round(median(tempos), 1) if len(tempos) >= 2 else None
             )

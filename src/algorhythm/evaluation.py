@@ -4,12 +4,7 @@ from collections import Counter
 from math import isfinite
 
 from algorhythm.catalog import Recording, normalized
-from algorhythm.curation import genre_label, mixed_cut, song_key, tempo_fit
-
-
-def known_bpm(track):
-    value = track.bpm
-    return value if type(value) in (int, float) and isfinite(value) and 40 <= value <= 300 else None
+from algorhythm.curation import genre_label, mixed_cut, song_key, tempo_fit, valid_bpm
 
 
 def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8.0):
@@ -55,11 +50,10 @@ def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8
         if expected:
             category = "unknown" if not tags else "in_brief" if expected & tags else "outside_brief"
             genre_times[category] += lead
-        bpm = known_bpm(track)
-        unknown_tempo += bpm is None
+        unknown_tempo += not valid_bpm(track.bpm)
         if previous:
             adjacent_repeats += bool(track.credits & previous.credits)
-            if fit := tempo_fit(known_bpm(previous), bpm):
+            if fit := tempo_fit(previous.bpm, track.bpm):
                 tempo_jumps.append(fit)
         previous = track
     unfilled = proposal["unfilled_seconds"]

@@ -3,7 +3,7 @@ from dataclasses import asdict
 import unittest
 
 from algorhythm.catalog import ArtistRadio, Chart, ChartEntry, Recording
-from algorhythm.curation import SetBrief, curate, song_key, tempo_fit
+from algorhythm.curation import SetBrief, curate, infer_direction, song_key, tempo_fit
 from algorhythm.evaluation import evaluate_proposal
 from algorhythm.sources import ItunesDance, resolve_artist
 
@@ -17,6 +17,15 @@ def song(track_id, artist, genre="house", bpm=124, **kwargs):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_chart_duplicate_does_not_hide_the_tracks_catalog_tempo(self):
+        a = song("a", "Seed", "Christian", 120)
+        b = song("b", "Seed", "Christian", 122)
+        chart_copy = Recording("itunes-store", "other-id", a.title, a.artists, a.source_url,
+                               ("Christian & Gospel",))
+        direction = infer_direction(SetBrief("Seed"), (chart_copy, a, b))
+        self.assertEqual(direction.target_bpm, 121)
+        self.assertEqual(set(direction.genre_evidence), {a.ref, b.ref})
+
     def test_chart_only_leads_extend_the_queue_after_catalog_candidates_with_tempo(self):
         opening = song("opening", "Seed", "Christian", 120)
         known = song("known", "Other", "Christian", 122)
