@@ -7,7 +7,7 @@ Hyphy Curator discovers music and curates DJ sets. Give it an artist or musical 
 - **Relationships** carry listening-based suggestions from ListenBrainz. Documented credits, remix links, and audio similarity can be added as separate evidence.
 - **Curation** uses artist relevance, genre, chart rank, available tempo and key, and repeat penalties. It compares candidates against the outgoing tempo and the explicit or inferred set tempo. Without a target, it uses the known BPMs across the set weighted by how long each track plays. The reference planner reports how much of the requested duration it can propose.
 
-The versioned JSON proposal carries each provider and recording ID for catalog resolution in [Afterhours](https://github.com/robertschultz/afterhours). Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
+The versioned JSON proposal carries each provider and recording ID for catalog resolution in [Hyphy Engine](https://github.com/robertschultz/hyphy-engine). Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
 
 ## Quick start
 
