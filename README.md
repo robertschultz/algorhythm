@@ -9,7 +9,7 @@ Algorhythm discovers music and curates DJ sets. Give it an artist or musical bri
 
 The versioned JSON proposal carries each provider and recording ID for catalog resolution in [Afterhours](https://github.com/robertschultz/afterhours). Proposal offsets are estimates. Tracks still require playback eligibility, timing, and transition verification.
 
-## Run locally
+## Quick start
 
 Python 3.11 or later is required.
 
@@ -22,8 +22,10 @@ algorhythm plan "play Dom Dolla" --hours 2 --rolling > proposal.json
 algorhythm evaluate proposal.json --expect-genre House --expect-genre "Tech House"
 ```
 
-See [set planning and evaluation](docs/curation.md) for rolling queue refills, checkpoints, catalog expansion, measured transition evidence and proposal comparisons.
-
-## Test
+## Verification
 
 After installing the package, run `python -m unittest discover -s tests -v`. The tests use catalog fixtures and injected provider responses.
+
+## Documentation
+
+See [set planning and evaluation](docs/curation.md) for rolling queue refills, checkpoints, catalog expansion, measured transition evidence and proposal comparisons.
