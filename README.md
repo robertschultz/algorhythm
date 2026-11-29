@@ -28,6 +28,12 @@ In the virtual environment that runs the curator, install the renamed project fr
 
 Saved proposals and rolling checkpoints use JSON schema version 1. Pass an existing proposal to `hyphy-curator evaluate`, or resume a checkpoint with `hyphy-curator plan` and the same brief, rolling options and checkpoint path. The checkpoint carries the queue, search history and cached catalog metadata.
 
+## Catalog sources
+
+Hyphy Providers maintains the catalog records, federation and discovery adapters used by Curator. The wheel includes the four MIT-licensed Python modules and their license. A public install needs no credentials for the source repository. The existing `hyphy_curator.catalog`, `hyphy_curator.federation` and `hyphy_curator.sources` imports resolve to those bundled modules. [Pinned revision and file digests](src/hyphy_curator/_vendor/PROVIDERS.json)
+
+Maintainers can verify the checkout with `python -B scripts/verify_providers.py`. Use `--wheel path/to/file.whl` to compare a packed wheel and `--source /path/to/hyphy-providers` to compare the exact Git objects. Run the checkout check on a clean vendor directory before importing the sources.
+
 ## Verification
 
 After installing the package, run `python -m unittest discover -s tests -v`. The tests use catalog fixtures and injected provider responses.

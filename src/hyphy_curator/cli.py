@@ -12,7 +12,7 @@ from hyphy_curator.curation import SetBrief, curate
 from hyphy_curator.evaluation import compare_proposals, evaluate_proposal
 from hyphy_curator.rolling import RollingCurator
 from hyphy_curator.transition_evidence import read_stem_evidence
-from hyphy_curator.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
+from hyphy_curator._vendor.hyphy_providers.sources import (AppleMostPlayed, ItunesChristianGospel, ItunesDance,
                                ListenBrainzRadio, public_catalog_search, resolve_artist)
 
 

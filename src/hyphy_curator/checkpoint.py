@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from hyphy_curator.catalog import ArtistRadio, Chart, ChartEntry, recording_from_json as recording
+from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Chart, ChartEntry, recording_from_json as recording
 from hyphy_curator.curation import Selection, SetBrief, SetDirection, SetProposal
 from hyphy_curator.evaluation import evaluate_proposal
 from hyphy_curator.rolling import RollingCurator

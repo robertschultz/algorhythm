@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/robertschultz/hyphy-providers",
+  "revision": "d66dd51287054c02765edcc5b611a0ea94384d52",
+  "license": "MIT",
+  "sha256": {
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "catalog.py": "70d5ad6c829ee476016cbc2b73ca6809a42f7dc434e901772a7e12d6600d4481",
+    "sources.py": "9c822d572878616191b660abb1d36eac747c654463ed3327cb2a51b3cf245871",
+    "federation.py": "173441e7ef8e2fa7ae9f2655d844989f1a3962753dfe4bf86ac5871740d9e92c",
+    "LICENSE-curator": "d863484342657e810946a668f826c5ccd9b9c3358786d100694f11ab05d67bd7"
+  }
+}

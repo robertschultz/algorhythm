@@ -7,7 +7,7 @@ from math import isfinite, log1p
 import re
 from statistics import median
 
-from hyphy_curator.catalog import ArtistRadio, Chart, Recording, normalized
+from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Chart, Recording, normalized
 from hyphy_curator.transition_evidence import StemFit
 
 
