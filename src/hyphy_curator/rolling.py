@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
 from hyphy_curator.curation import SetBrief, SetProposal, curate, genre_label, mixed_cut
-from hyphy_curator.transition_evidence import StemFit
+from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, TransitionRef
 
 GENRE_REFRESH_INTERVAL = timedelta(minutes=2)
 CATALOG_RETRY_INTERVAL = timedelta(seconds=30)
@@ -20,14 +20,15 @@ class RollingCurator:
     charts: tuple[Chart, ...] = ()
     catalog: dict[tuple[str, str], Recording] = field(default_factory=dict)
     searched_artists: set[str] = field(default_factory=set)
-    stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] = field(default_factory=dict)
+    stem_evidence: dict[TransitionRef, StemFit] = field(default_factory=dict)
     genre_pages: dict[str, int | None] = field(default_factory=dict)
     genre_refresh_after: dict[str, datetime] = field(default_factory=dict)
     lookup_retry_after: dict[str, datetime] = field(default_factory=dict)
 
     def top_up(self, as_of: datetime, *, prefix: SetProposal | None = None, started_tracks: int = 0,
                refill_when_queued: int = 2, target_queued: int = 6, search_budget: int = 3,
-               prepared_openers: dict[tuple[str, str], int] | None = None):
+               prepared_openers: dict[tuple[str, str], int] | None = None,
+               playback_feedback: PlaybackFeedback | None = None):
         """Refill when the consumer's upcoming queue reaches its low watermark."""
         planned = len(prefix.selections) if prefix else 0
         if (type(started_tracks) is not int or not 0 <= started_tracks <= planned
@@ -38,12 +39,15 @@ class RollingCurator:
         if prefix and (not prefix.unfilled_seconds or upcoming > refill_when_queued):
             return prefix, ()
         return self.refill(as_of, prefix=prefix, max_new_tracks=target_queued - upcoming,
-                           search_budget=search_budget, prepared_openers=prepared_openers)
+                           search_budget=search_budget, prepared_openers=prepared_openers,
+                           playback_feedback=playback_feedback)
 
     def refill(self, as_of: datetime, *, prefix: SetProposal | None = None,
                max_new_tracks: int = 4, search_budget: int = 3, results_per_search: int = 20,
                prepared_openers: dict[tuple[str, str], int] | None = None,
-               excluded_queries: frozenset[str] = frozenset()):
+               excluded_queries: frozenset[str] = frozenset(),
+               playback_feedback: PlaybackFeedback | None = None):
+        """Fill new slots. The consumer supplies only the prefix it will preserve."""
         if not 0 <= search_budget <= 10 or not 1 <= results_per_search <= 30:
             raise ValueError("Catalog search needs a bounded budget and result size.")
 
@@ -53,7 +57,7 @@ class RollingCurator:
             return curate(self.brief, as_of=as_of, radio=self.radio, charts=self.charts,
                           candidates=records, prefix=prefix,
                           max_new_tracks=max_new_tracks, prepared_openers=prepared_openers,
-                          stem_evidence=self.stem_evidence)
+                          stem_evidence=self.stem_evidence, playback_feedback=playback_feedback)
 
         draft = plan()
         existing = len(prefix.selections) if prefix else 0

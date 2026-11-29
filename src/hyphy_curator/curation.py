@@ -9,7 +9,7 @@ from statistics import median
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Chart, Recording, normalized
 from hyphy_curator._vendor.hyphy_providers.sources import credits as split_catalog_credits
-from hyphy_curator.transition_evidence import StemFit
+from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, TransitionRef
 
 
 @dataclass(frozen=True)
@@ -173,8 +173,11 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
            charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = (),
            prepared_openers: dict[tuple[str, str], int] | None = None,
            prefix: SetProposal | None = None, max_new_tracks: int | None = None,
-           stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] | None = None,
-           sequence_horizon: int = SEQUENCE_HORIZON) -> SetProposal:
+           stem_evidence: dict[TransitionRef, StemFit] | None = None,
+           sequence_horizon: int = SEQUENCE_HORIZON,
+           playback_feedback: PlaybackFeedback | None = None) -> SetProposal:
+    """Propose a suffix for the supplied prefix using current playback constraints."""
+    feedback = playback_feedback if playback_feedback is not None else PlaybackFeedback()
     if not normalized(brief.artist) or brief.duration_seconds <= 0 or brief.lead_seconds <= 0:
         raise ValueError("A set needs an artist, positive duration and positive lead time.")
     if normalized(brief.artist) != normalized(radio.artist):
@@ -232,7 +235,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     for track in released:
         affiliation = track.credits & related
         track_genres = {genre_label(genre) for genre in track.genres}
-        if mixed_cut(track):
+        if track.ref in feedback.unavailable_recordings or mixed_cut(track):
             continue
         if direction.basis == "unresolved" and anchor not in track.credits:
             continue
@@ -324,7 +327,8 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             if previous is None:
                 if anchor not in track.credits or (prepared_openers is not None and track.ref not in prepared_openers):
                     continue
-            elif not artists_by_ref[previous.ref].isdisjoint(artists_by_ref[track.ref]):
+            elif ((previous.ref, track.ref) in feedback.rejected_edges
+                  or not artists_by_ref[previous.ref].isdisjoint(artists_by_ref[track.ref])):
                 continue
             score, reasons = ranking(track, context, center)
             lead = min(brief.lead_seconds, brief.duration_seconds - context.offset)
