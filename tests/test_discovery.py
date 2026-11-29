@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,6 +16,50 @@ from catalog_fixtures import NOW, SEED_ID, song
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_sequence_lookahead_avoids_a_chart_lead_that_strands_the_set(self):
+        opener = song("opener", "Seed")
+        popular = Recording("fixture", "popular", "Popular collaboration",
+                            ("North", "South"), "", ("house",), 124)
+        north = song("north", "North")
+        south = song("south", "South")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opener,), ())
+        brief = SetBrief("Seed", 450, 150, ("house",), 124)
+        chart = Chart("fixture", "House chart", "house", "US", NOW, "",
+                      (ChartEntry(1, popular),))
+        prefix = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+
+        for pool in ((north, south), (south, north)):
+            kwargs = dict(as_of=NOW, radio=radio, candidates=pool, charts=(chart,), prefix=prefix)
+            greedy = curate(brief, **kwargs, sequence_horizon=1)
+            programmed = curate(brief, **kwargs)
+            self.assertEqual(greedy.selections[-1].recording, popular)
+            self.assertEqual(greedy.unfilled_seconds, 150)
+            self.assertEqual(programmed.selections[:1], prefix.selections)
+            self.assertEqual({row.recording for row in programmed.selections[1:]}, {north, south})
+            self.assertEqual(programmed.unfilled_seconds, 0)
+            top_up = curate(brief, **kwargs, max_new_tracks=1)
+            self.assertIn(top_up.selections[-1].recording, (north, south))
+
+    def test_sequence_lookahead_accounts_for_the_following_vocal_and_bass_overlap(self):
+        opener = song("anchor", "Seed")
+        chart_lead = song("chart", "Artist A")
+        bridge = song("bridge", "Artist B")
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opener,), ())
+        chart = Chart("fixture", "House chart", "house", "US", NOW, "", (ChartEntry(1, chart_lead),))
+        brief = SetBrief("Seed", 450, 150, ("house",), 124)
+        clear = StemFit("fixture", .1, .1, .05)
+        clash = StemFit("fixture", .95, .9, .7)
+        pairs = {(opener.ref, chart_lead.ref): clear, (opener.ref, bridge.ref): clear,
+                 (chart_lead.ref, bridge.ref): clash, (bridge.ref, chart_lead.ref): clear}
+        kwargs = dict(as_of=NOW, radio=radio, charts=(chart,), candidates=(bridge,), stem_evidence=pairs)
+
+        greedy = curate(brief, **kwargs, sequence_horizon=1)
+        programmed = curate(brief, **kwargs)
+        self.assertEqual([row.recording for row in greedy.selections], [opener, chart_lead, bridge])
+        self.assertEqual([row.recording for row in programmed.selections], [opener, bridge, chart_lead])
+        self.assertLess(sum(row.stems.vocal_overlap for row in programmed.selections[1:]),
+                        sum(row.stems.vocal_overlap for row in greedy.selections[1:]))
+
     def test_genre_adapter_uses_stable_pages_and_ignores_artist_only_tags(self):
         ids = [f"0000000{i}-0000-0000-0000-00000000000{i}" for i in range(1,4)]
         rows = [{"source":kind,"recording_mbid":identifier,"percent":rank}
@@ -503,6 +547,42 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([item.recording.recording_id for item in plan.selections], ["popular", "neighbor", "low"])
         self.assertEqual([item.offset_seconds for item in plan.selections], [0, 150, 300])
         self.assertEqual(plan.unfilled_seconds, 0)
+
+    def test_shared_collaboration_credit_cannot_follow_an_automatic_opening(self):
+        opening = song("opener", "Dom Dolla")
+        repeated = song("popular-follow-up", "Dom Dolla")
+        alternative = song("different-artist", "Neighbor")
+        brief = SetBrief("Dom Dolla", 450, 150, ("house",))
+        collab = replace(opening, artists=("Dom Dolla", "Go Freek"))
+        radio = ArtistRadio(SEED_ID, brief.artist, NOW, "https://example.com/radio",
+                           (collab, repeated, alternative), (),
+                           ((repeated.recording_id, 500_000),))
+        chart = Chart("fixture", "House", "house", "US", NOW, "https://example.com/chart",
+                      (ChartEntry(1, repeated),))
+        plan = curate(brief, as_of=NOW, radio=radio, charts=(chart,), prepared_openers={collab.ref: 150})
+        self.assertEqual([pick.recording for pick in plan.selections], [collab, alternative, repeated])
+        self.assertEqual(plan.unfilled_seconds, 0)
+
+    def test_rolling_refill_keeps_manual_prefix_and_abstains_without_another_credit(self):
+        opening = song("opening", "Dom Dolla")
+        collab = song("second", "Go Freek & DOM DOLLA")
+        repeat = song("repeat", "Go Freek")
+        unrelated_credit = song("next", "Neighbor")
+        brief = SetBrief("Dom Dolla", 450, 150, ("house",))
+        radio = ArtistRadio(SEED_ID, brief.artist, NOW, "https://example.com/radio", (), ())
+        manual = (Selection(opening, 0, 150, ("operator",)), Selection(collab, 150, 150, ("operator",)))
+        prefix = SetProposal(brief, manual, 150, SetDirection("requested", ("house",), None))
+        curator = RollingCurator(brief, radio, object(), catalog={repeat.ref: repeat})
+        held, searches = curator.refill(NOW, prefix=prefix, search_budget=0)
+        self.assertEqual(held.selections, manual)
+        self.assertEqual(held.unfilled_seconds, 150)
+        self.assertEqual(searches, ())
+
+        curator.catalog[unrelated_credit.ref] = unrelated_credit
+        filled, _ = curator.refill(NOW, prefix=held, search_budget=0)
+        self.assertEqual(filled.selections[:2], manual)
+        self.assertEqual(filled.selections[-1].recording, unrelated_credit)
+        self.assertEqual(filled.unfilled_seconds, 0)
 
     def test_stale_chart_does_not_supply_popularity_or_candidates(self):
         opening = song("opening", "Seed")

@@ -8,6 +8,7 @@ import re
 from statistics import median
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Chart, Recording, normalized
+from hyphy_curator._vendor.hyphy_providers.sources import credits as split_catalog_credits
 from hyphy_curator.transition_evidence import StemFit
 
 
@@ -53,6 +54,31 @@ CHRISTIAN = ("christian", "christian pop", "contemporary christian", "christian 
 GENRE_FAMILIES = {"house": HOUSE, "christian": CHRISTIAN}
 BROAD_GENRES = frozenset(("dance", "electronic", "music", "various", "unknown"))
 TEMPO_DRIFT_ALLOWANCE = 4.0
+SEQUENCE_HORIZON = 3
+SEQUENCE_WIDTH = 8
+
+
+@dataclass(frozen=True)
+class _PlanState:
+    previous: Recording | None
+    offset: int
+    counts: Counter
+    used_songs: frozenset
+    last_known_bpm: float | None = None
+    pulse_reference: float | None = None
+    tempo_total: float = 0
+    tempo_duration: int = 0
+
+    def append(self, selection, identity, credits):
+        track, lead = selection.recording, selection.proposed_lead_seconds
+        last, pulse = self.last_known_bpm, self.pulse_reference
+        total, duration = self.tempo_total, self.tempo_duration
+        if valid_bpm(track.bpm):
+            pulse = pulse if valid_bpm(pulse) else track.bpm
+            _, _, factor = tempo_fit(pulse, track.bpm)
+            last, total, duration = track.bpm, total + track.bpm * factor * lead, duration + lead
+        return _PlanState(track, selection.offset_seconds + lead, self.counts + Counter(credits),
+                          self.used_songs | {identity}, last, pulse, total, duration)
 
 
 def genre_label(value):
@@ -97,6 +123,14 @@ def song_key(track):
     return normalized(title) or normalized(track.title), track.credits
 
 
+def rotation_credits(track):
+    """Read separately credited artists or the equivalent native display credit."""
+    credits = track.credits
+    if len(track.artists) == 1:
+        credits |= frozenset(normalized(name) for name in split_catalog_credits(track.artists[0]))
+    return credits - {""}
+
+
 def mixed_cut(track):
     return any(re.search(r"\b(?:mixed|mixcut|continuous mix)\s*[)\]]?\s*$", value, re.I)
                for value in (track.title, track.version or ""))
@@ -139,7 +173,8 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
            charts: tuple[Chart, ...] = (), candidates: tuple[Recording, ...] = (),
            prepared_openers: dict[tuple[str, str], int] | None = None,
            prefix: SetProposal | None = None, max_new_tracks: int | None = None,
-           stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] | None = None) -> SetProposal:
+           stem_evidence: dict[tuple[tuple[str, str], tuple[str, str]], StemFit] | None = None,
+           sequence_horizon: int = SEQUENCE_HORIZON) -> SetProposal:
     if not normalized(brief.artist) or brief.duration_seconds <= 0 or brief.lead_seconds <= 0:
         raise ValueError("A set needs an artist, positive duration and positive lead time.")
     if normalized(brief.artist) != normalized(radio.artist):
@@ -148,6 +183,8 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         raise ValueError("A refill must keep the same set brief.")
     if max_new_tracks is not None and (type(max_new_tracks) is not int or max_new_tracks < 1):
         raise ValueError("A refill needs a positive track limit.")
+    if type(sequence_horizon) is not int or not 1 <= sequence_horizon <= SEQUENCE_HORIZON:
+        raise ValueError(f"Sequence horizon must be between 1 and {SEQUENCE_HORIZON}.")
     if prepared_openers is not None and any(type(seconds) is not int or seconds < 1
                                             for seconds in prepared_openers.values()):
         raise ValueError("Prepared openers need positive integer lead windows.")
@@ -211,35 +248,21 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
 
     selected = list(prefix.selections) if prefix else []
     initial_size = len(selected)
-    counts = Counter(name for row in selected for name in row.recording.credits)
-    used_songs = {song_key(row.recording) for row in selected}
-    eligible = [track for track in eligible if song_key(track) not in used_songs]
-    previous = selected[-1].recording if selected else None
-    offset = selected[-1].offset_seconds + selected[-1].proposed_lead_seconds if selected else 0
     pairs = stem_evidence or {}
-    last_known_bpm = None
-    pulse_reference = direction.target_bpm
-    tempo_total = tempo_duration = 0
-
-    def observe_tempo(track, lead):
-        nonlocal last_known_bpm, pulse_reference, tempo_total, tempo_duration
-        if valid_bpm(track.bpm):
-            if not valid_bpm(pulse_reference):
-                pulse_reference = track.bpm
-            _, _, factor = tempo_fit(pulse_reference, track.bpm)
-            last_known_bpm = track.bpm
-            tempo_total += track.bpm * factor * lead
-            tempo_duration += lead
-
+    state = _PlanState(None, 0, Counter(), frozenset(), pulse_reference=direction.target_bpm)
     for row in selected:
-        observe_tempo(row.recording, row.proposed_lead_seconds)
+        state = state.append(row, song_key(row.recording), rotation_credits(row.recording))
+    identities = {track.ref: song_key(track) for track in eligible}
+    artists_by_ref = {track.ref: rotation_credits(track) for track in (*eligible, *(row.recording for row in selected))}
+    eligible = [track for track in eligible if identities[track.ref] not in state.used_songs]
 
-    def set_tempo():
+    def set_tempo(context):
         if valid_bpm(direction.target_bpm):
             return direction.target_bpm
-        return tempo_total / tempo_duration if tempo_duration else None
+        return context.tempo_total / context.tempo_duration if context.tempo_duration else None
 
-    def ranking(track):
+    def ranking(track, context, center):
+        previous = context.previous
         evidence = []
         score = 0.0
         if anchor in track.credits:
@@ -265,12 +288,11 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if percentile is not None:
             score += .75 * percentile / 100
             evidence.append(f"source popularity percentile {percentile:.1f}")
-        center = set_tempo()
-        fit = tempo_fit(last_known_bpm or center, track.bpm)
+        fit = tempo_fit(context.last_known_bpm or center, track.bpm)
         if fit:
             _, gap, factor = fit
             score += max(-6, 2 - gap * .75) - (.5 if factor != 1 else 0)
-            if previous and not valid_bpm(previous.bpm) and last_known_bpm is not None:
+            if previous and not valid_bpm(previous.bpm) and context.last_known_bpm is not None:
                 evidence.append(f"{gap:.2f}% from last known set tempo, outgoing BPM unavailable")
             elif factor != 1:
                 evidence.append(f"{gap:.2f}% tempo adjustment at {factor:g}× pulse, grid unverified")
@@ -289,41 +311,70 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if stem_fit is not None:
             score -= stem_fit.adjustment
             evidence.append("catalog pair has measured vocal and bass overlap evidence")
-        score -= max((counts[name] for name in track.credits), default=0) * 1.5
-        if previous and previous.credits & track.credits:
-            score -= 3
+        score -= max((context.counts[name] for name in artists_by_ref[track.ref]), default=0) * 1.5
         return score, tuple(evidence)
 
-    while (eligible and offset < brief.duration_seconds
-           and (max_new_tracks is None or len(selected) - initial_size < max_new_tracks)):
-        considered = [track for track in eligible if anchor in track.credits] if previous is None else eligible
-        if previous is None and prepared_openers is not None:
-            considered = [track for track in considered if track.ref in prepared_openers]
-        if not considered:
+    def options(context):
+        previous = context.previous
+        center = set_tempo(context)
+        ranked = []
+        for track in eligible:
+            if identities[track.ref] in context.used_songs:
+                continue
+            if previous is None:
+                if anchor not in track.credits or (prepared_openers is not None and track.ref not in prepared_openers):
+                    continue
+            elif not artists_by_ref[previous.ref].isdisjoint(artists_by_ref[track.ref]):
+                continue
+            score, reasons = ranking(track, context, center)
+            lead = min(brief.lead_seconds, brief.duration_seconds - context.offset)
+            unknown = center is not None and not valid_bpm(track.bpm)
+            if unknown:
+                reasons += ("tempo evidence unavailable",)
+            if previous is None and prepared_openers is not None:
+                lead = min(lead, prepared_openers[track.ref])
+                reasons += ("opener supplied by playback consumer",)
+            if track.duration_seconds is not None:
+                lead = min(lead, int(track.duration_seconds))
+            stems = pairs.get((previous.ref, track.ref)) if previous else None
+            ranked.append((unknown, score, Selection(track, context.offset, lead, reasons, stems)))
+        return sorted(ranked, key=lambda row: (row[0], -row[1], row[2].recording.ref))[:SEQUENCE_WIDTH]
+
+    def continuation(context, horizon):
+        if horizon == 1:
+            return tuple(row for _, _, row in options(context)[:1])
+        # Keep a few alternative sequences open before committing the first
+        # track. Prefer proposed lead time, then known tempo and pair fit.
+        beam = [(context, (), (), 0.0)]
+        for _ in range(horizon):
+            expanded = []
+            for tail, sequence, unknowns, score in beam:
+                choices = options(tail) if tail.offset < brief.duration_seconds else ()
+                if not choices:
+                    expanded.append((tail, sequence, unknowns, score))
+                for unknown, local_score, row in choices:
+                    ref = row.recording.ref
+                    expanded.append((tail.append(row, identities[ref], artists_by_ref[ref]),
+                                     (*sequence, row), (*unknowns, unknown), score + local_score))
+            beam = sorted(expanded, key=lambda node: (
+                -node[0].offset,
+                sum(node[2]), node[2], -node[3], tuple(row.recording.ref for row in node[1]),
+            ))[:SEQUENCE_WIDTH]
+        return beam[0][1]
+
+    while state.offset < brief.duration_seconds:
+        if max_new_tracks is not None and len(selected) - initial_size >= max_new_tracks:
             break
-        # Use chart-only leads after candidates with known catalog tempo.
-        tempo_is_known = set_tempo() is not None
-        track = min(considered, key=lambda candidate: (
-            tempo_is_known and not valid_bpm(candidate.bpm),
-            -ranking(candidate)[0], candidate.ref,
-        ))
-        lead = min(brief.lead_seconds, brief.duration_seconds - offset)
-        reasons = ranking(track)[1]
-        if tempo_is_known and not valid_bpm(track.bpm):
-            reasons += ("tempo evidence unavailable",)
-        if previous is None and prepared_openers is not None:
-            lead = min(lead, prepared_openers[track.ref])
-            reasons += ("opener supplied by playback consumer",)
-        if track.duration_seconds is not None:
-            lead = min(lead, int(track.duration_seconds))
-        selected.append(Selection(track, offset, lead, reasons, pairs.get((previous.ref, track.ref)) if previous else None))
-        observe_tempo(track, lead)
-        offset += lead
-        counts.update(track.credits)
-        eligible = [candidate for candidate in eligible if song_key(candidate) != song_key(track)]
-        previous = track
+        horizon = 1 if not selected and max_new_tracks == 1 else sequence_horizon
+        sequence = continuation(state, horizon)
+        if not sequence:
+            break
+        row = sequence[0]
+        selected.append(row)
+        ref = row.recording.ref
+        state = state.append(row, identities[ref], artists_by_ref[ref])
     return SetProposal(
-        brief, tuple(selected), brief.duration_seconds - offset, direction,
+        brief, tuple(selected), brief.duration_seconds - state.offset, direction,
         opening_policy=prefix.opening_policy if initial_size else (
             "consumer-prepared" if prepared_openers is not None else "curator"
         ),
