@@ -1,7 +1,37 @@
-"""Pairwise transition evidence supplied by an audio-analysis consumer."""
+"""Exact playback and transition evidence supplied by the consumer."""
 
 from dataclasses import dataclass
 from math import isfinite
+
+
+RecordingRef = tuple[str, str]
+TransitionRef = tuple[RecordingRef, RecordingRef]
+
+
+def _exact_recording_ref(value):
+    return (isinstance(value, tuple) and len(value) == 2
+            and all(isinstance(part, str) and part.strip() for part in value))
+
+
+@dataclass(frozen=True)
+class PlaybackFeedback:
+    """Playback constraints supplied for a single planning request."""
+
+    unavailable_recordings: frozenset[RecordingRef] = frozenset()
+    rejected_edges: frozenset[TransitionRef] = frozenset()
+
+    def __post_init__(self):
+        unavailable = tuple(self.unavailable_recordings)
+        edges = tuple(self.rejected_edges)
+        if (isinstance(self.unavailable_recordings, (str, bytes))
+                or not all(_exact_recording_ref(ref) for ref in unavailable)):
+            raise ValueError("Unavailable recordings require exact (source, recording_id) references.")
+        if (isinstance(self.rejected_edges, (str, bytes))
+                or not all(isinstance(edge, tuple) and len(edge) == 2
+                           and all(_exact_recording_ref(ref) for ref in edge) for edge in edges)):
+            raise ValueError("Rejected edges require exact (outgoing, incoming) recording references.")
+        object.__setattr__(self, "unavailable_recordings", frozenset(unavailable))
+        object.__setattr__(self, "rejected_edges", frozenset(edges))
 
 
 @dataclass(frozen=True)
@@ -29,7 +59,7 @@ def read_stem_evidence(payload):
     result = {}
     for pair in payload["pairs"]:
         key = tuple((pair[role]["source"], pair[role]["recording_id"]) for role in ("outgoing","incoming"))
-        if any(not isinstance(value, str) or not value.strip() for ref in key for value in ref) or key in result:
+        if not all(_exact_recording_ref(ref) for ref in key) or key in result:
             raise ValueError("Stem evidence requires unique, exact recording pairs.")
         result[key] = StemFit(**pair["stems"])
     return result
