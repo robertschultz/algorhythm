@@ -273,7 +273,8 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             evidence.append("requested artist")
         elif track.credits & related:
             score += 3
-            evidence.append("related artist in ListenBrainz")
+            evidence.append("related artist in the sourced radio snapshot" if radio.source_url
+                            else "related artist supplied by the caller")
         if track.ref in radio_refs:
             score += 1
             evidence.append("recording recommended by artist radio")
