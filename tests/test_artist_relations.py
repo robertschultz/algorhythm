@@ -1,16 +1,19 @@
 from dataclasses import replace
 from datetime import timedelta
+from email.utils import format_datetime
 from functools import partial
 from http.client import IncompleteRead
 import json
 from threading import Event, Thread
 import unittest
 from urllib.parse import parse_qs, urlparse
+from urllib.error import HTTPError
 
 from catalog_fixtures import NOW, SEED_ID, song
 from hyphy_curator.artist_relations import ArtistRelationCache, public_artist_radio
 from hyphy_curator.catalog import ArtistRadio
 from hyphy_curator.curation import SetBrief, curate
+from hyphy_curator.musicbrainz import MusicBrainzPacer, resolve_artist
 
 
 NEIGHBOR = "00000000-0000-0000-0000-000000000009"
@@ -169,7 +172,8 @@ class ArtistRelationTests(unittest.TestCase):
                                  "other": [{"similar_artist_mbid": NEIGHBOR, "similar_artist_name": "Duplicate"}]})
             self.fail(f"Unexpected artist relationship request {request.full_url}")
 
-        provider = partial(public_artist_radio, timeout=4, opener=open_fixture, now_monotonic=lambda: elapsed[0])
+        pacer = MusicBrainzPacer(clock=lambda: elapsed[0])
+        provider = partial(public_artist_radio, timeout=4, opener=open_fixture, now_monotonic=lambda: elapsed[0], pacer=pacer)
         cache = ArtistRelationCache(lookup=provider, clock=lambda: NOW)
         first = cache.refresh("Seed")
         self.assertEqual([remaining for _, remaining in requests], [4, 3])
@@ -193,8 +197,82 @@ class ArtistRelationTests(unittest.TestCase):
         elapsed[0] = 0
         with self.assertRaises(TimeoutError):
             public_artist_radio("Seed", None, NOW, timeout=1.5,
-                                opener=open_fixture, now_monotonic=lambda: elapsed[0])
+                                opener=open_fixture, now_monotonic=lambda: elapsed[0],
+                                pacer=MusicBrainzPacer(clock=lambda: elapsed[0]))
         self.assertEqual([remaining for _, remaining in requests], [1.5, 0.5])
+
+    def test_musicbrainz_gate_never_waits_or_sends_concurrent_name_resolutions(self):
+        entered, release = Event(), Event()
+        elapsed = [0.0]
+        pacer = MusicBrainzPacer(clock=lambda: elapsed[0])
+        requests = []
+
+        def open_fixture(request, *, timeout):
+            url = urlparse(request.full_url)
+            requests.append(url.hostname)
+            if url.hostname == 'musicbrainz.org':
+                entered.set()
+                if not release.wait(2):raise TimeoutError('Fixture MusicBrainz request did not finish.')
+                return Response({'artists':[{'id':SEED_ID,'name':'Seed'}]})
+            return Response({})
+
+        provider=partial(public_artist_radio,opener=open_fixture,now_monotonic=lambda:elapsed[0],pacer=pacer)
+        cache_a=ArtistRelationCache(lookup=provider,clock=lambda:NOW+timedelta(seconds=elapsed[0]))
+        cache_b=ArtistRelationCache(lookup=provider,clock=lambda:NOW+timedelta(seconds=elapsed[0]))
+        worker=Thread(target=lambda:cache_a.refresh('Seed'),daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            deferred=cache_b.refresh('Other')
+            self.assertEqual((deferred.status,deferred.retry_at),('backoff',NOW+timedelta(seconds=1)))
+            self.assertEqual(requests,['musicbrainz.org'])
+            self.assertEqual(cache_b.refresh('Other',artist_id=NEIGHBOR).status,'empty')
+            self.assertEqual(requests,['musicbrainz.org','api.listenbrainz.org'])
+        finally:
+            release.set()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(cache_a.get('Seed').status,'empty')
+        elapsed[0]=.999
+        self.assertEqual(cache_b.refresh('Other'),deferred)
+        elapsed[0]=1
+        self.assertEqual(resolve_artist('Other',lambda url:{'artists':[{'id':NEIGHBOR,'name':'Other'}]},pacer=pacer),NEIGHBOR)
+
+    def test_provider_retry_after_defers_other_names_and_allows_exact_id_radio(self):
+        cases=((429,'17',17),(503,format_datetime(NOW+timedelta(seconds=51),usegmt=True),51),
+               (503,None,60),(429,'7200',7200),(503,'invalid',60))
+        for status, header, seconds in cases:
+            with self.subTest(status=status,header=header):
+                elapsed=[0.0]
+                now=lambda: NOW+timedelta(seconds=elapsed[0])
+                pacer=MusicBrainzPacer(clock=lambda:elapsed[0],wall_clock=now)
+                requests=[]
+
+                def open_fixture(request, *, timeout):
+                    url=urlparse(request.full_url)
+                    requests.append(url.hostname)
+                    if url.hostname=='musicbrainz.org':
+                        raise HTTPError(request.full_url,status,'busy',{'Retry-After':header} if header is not None else None,None)
+                    return Response({})
+
+                provider=partial(public_artist_radio,opener=open_fixture,now_monotonic=lambda:elapsed[0],pacer=pacer)
+                cache=ArtistRelationCache(lookup=provider,clock=now)
+                first=cache.refresh('First artist')
+                cache_seconds=min(seconds,3600)
+                self.assertEqual((first.status,first.error_type,first.retry_at),
+                                 ('backoff','MusicBrainzDeferred',NOW+timedelta(seconds=cache_seconds)))
+                self.assertEqual(cache.refresh('Second artist').retry_at,first.retry_at)
+                self.assertEqual(cache.refresh('First artist'),first)
+                self.assertEqual(requests,['musicbrainz.org'])
+                self.assertEqual(cache.refresh('Second artist',artist_id=NEIGHBOR).status,'empty')
+                self.assertEqual(requests,['musicbrainz.org','api.listenbrainz.org'])
+                if cache_seconds<seconds:
+                    elapsed[0]=cache_seconds
+                    self.assertEqual(cache.refresh('First artist').retry_at,NOW+timedelta(seconds=seconds))
+                    self.assertEqual(requests,['musicbrainz.org','api.listenbrainz.org'])
+                elapsed[0]=seconds
+                cache.refresh('Second artist')
+                self.assertEqual(requests,['musicbrainz.org','api.listenbrainz.org','musicbrainz.org'])
 
     def test_relationships_do_not_replace_genre_or_tempo_evidence(self):
         radio = ArtistRelationCache(lookup=snapshot, clock=lambda: NOW).refresh("Seed").radio
