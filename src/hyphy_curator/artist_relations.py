@@ -14,15 +14,17 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from hyphy_curator.catalog import ArtistRadio, normalized
-from hyphy_curator.sources import LISTENBRAINZ, MBID, resolve_artist
+from hyphy_curator.musicbrainz import MusicBrainzDeferred, PROCESS_PACER, resolve_artist
+from hyphy_curator.sources import LISTENBRAINZ, MBID
 
 
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_RELATIONS = 16
+MAX_CACHE_RECHECK_SECONDS = 3600
 
 
 def public_artist_radio(artist: str, musicbrainz_artist_id: str | None, observed_at: datetime, *, timeout=8.0,
-                        opener=urlopen, now_monotonic=monotonic) -> ArtistRadio:
+                        opener=urlopen, now_monotonic=monotonic, pacer=PROCESS_PACER) -> ArtistRadio:
     """Resolve an artist name or reuse a caller-verified MusicBrainz ID binding.
 
     HTTP operations share a best-effort budget. The caller schedules this work
@@ -54,7 +56,7 @@ def public_artist_radio(artist: str, musicbrainz_artist_id: str | None, observed
             raise ValueError("Artist relation response must be a JSON object.")
         return document
 
-    identity = musicbrainz_artist_id or resolve_artist(artist, fetch)
+    identity = musicbrainz_artist_id or resolve_artist(artist, fetch, pacer=pacer)
     query = urlencode({
         "mode": "easy", "max_similar_artists": MAX_RELATIONS, "max_recordings_per_artist": 1,
         "pop_begin": 55, "pop_end": 100,
@@ -180,6 +182,12 @@ class ArtistRelationCache:
                 radio = _relation_only(radio, artist, artist_id, self._clock(), self._ttl)
                 expires_at = radio.observed_at + self._ttl
                 snapshot = ArtistRelationSnapshot("ready" if radio.related_artists else "empty", radio)
+            except MusicBrainzDeferred as error:
+                # Recheck local cache state periodically. The shared resolver
+                # still honors the full provider delay before making a request.
+                seconds = min(MAX_CACHE_RECHECK_SECONDS, error.retry_after_seconds)
+                expires_at = self._clock() + timedelta(seconds=seconds)
+                snapshot = ArtistRelationSnapshot("backoff", retry_at=expires_at, error_type=type(error).__name__)
             except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
                 expires_at = self._clock() + self._retry_delay
                 snapshot = ArtistRelationSnapshot("backoff", retry_at=expires_at, error_type=type(error).__name__)
