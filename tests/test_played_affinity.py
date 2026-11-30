@@ -3,7 +3,7 @@ from datetime import timedelta
 import unittest
 
 from hyphy_curator.catalog import ArtistRadio
-from hyphy_curator.evaluation import RecordingAffinityEvidence, evaluate_played_affinity
+from hyphy_curator.evaluation import PlayedHandoff, RecordingAffinityEvidence, evaluate_played_affinity
 
 from catalog_fixtures import NOW, SEED_ID, song
 
@@ -133,6 +133,41 @@ class PlayedAffinityTests(unittest.TestCase):
                                           as_of=NOW, seed_artist_ids=(SEED_ID,))
         self.assertIsNone(report["all_followups_related"])
         self.assertEqual(report["followups"][0]["reason"], "exact recording provenance is unavailable")
+
+    def test_positioned_receipts_keep_repeated_recording_pairs_distinct(self):
+        neighbor = RecordingAffinityEvidence(song("neighbor", "Neighbor"), "independent catalog", ("peer",))
+        a, b = self.opening.ref, neighbor.recording.ref
+        played = a, b, a, b
+        receipts = PlayedHandoff(2, a, b), PlayedHandoff(3, b, a), PlayedHandoff(4, a, b)
+        facts = self.seed, neighbor
+        options = {"as_of": NOW, "seed_artist_ids": (SEED_ID,),
+                   "artist_radios": (self.radio(SEED_ID, "Seed", ("peer", "Neighbor")),)}
+        report = evaluate_played_affinity(played, receipts, facts, **options)
+        self.assertIs(report["all_followups_related"], True)
+        self.assertEqual([row["rotation"] for row in report["followups"]], ["distinct"]*3)
+        legacy = evaluate_played_affinity(played, ((a, b), (b, a), (a, b)), facts, **options)
+        self.assertEqual([row["affinity"] for row in legacy["followups"]], ["unknown", "related", "unknown"])
+
+    def test_duplicate_wrong_and_absent_receipts_affect_only_their_occurrence(self):
+        neighbor = RecordingAffinityEvidence(song("neighbor", "Neighbor"), "independent catalog", ("peer",))
+        a, b = self.opening.ref, neighbor.recording.ref
+        played = a, b, a, b
+        valid = PlayedHandoff(2, a, b)
+        middle, last = PlayedHandoff(3, b, a), PlayedHandoff(4, a, b)
+        mismatched = PlayedHandoff(2, a, ("other-provider", b[1]))
+        options = {"as_of": NOW, "seed_artist_ids": (SEED_ID,),
+                   "artist_radios": (self.radio(SEED_ID, "Seed", ("peer", "Neighbor")),)}
+        for first in ((), (mismatched,), (valid, valid), (mismatched, valid)):
+            with self.subTest(first=first):
+                report = evaluate_played_affinity(played, (*first, middle, last), (self.seed, neighbor), **options)
+                self.assertIsNone(report["all_followups_related"])
+                self.assertEqual([row["affinity"] for row in report["followups"]], ["unknown", "related", "related"])
+
+    def test_positioned_and_legacy_receipts_cannot_be_combined(self):
+        neighbor = RecordingAffinityEvidence(song("neighbor", "Neighbor"), "independent catalog", ("peer",))
+        a, b = self.opening.ref, neighbor.recording.ref
+        with self.assertRaisesRegex(ValueError, "same evidence format"):
+            self.evaluate(neighbor, handoffs=(PlayedHandoff(2, a, b), (a, b)))
 
 
 if __name__ == "__main__":
