@@ -1,11 +1,186 @@
-"""Reproducible checks of set proposals against an independent genre brief."""
+"""Independent checks of proposed and observed sets."""
 
 from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from math import isfinite
 
-from hyphy_curator._vendor.hyphy_providers.catalog import Recording, normalized
-from hyphy_curator.curation import genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
-from hyphy_curator.transition_evidence import StemFit
+from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Recording, normalized
+from hyphy_curator.curation import RELEASE_GROUP_TAG, genre_label, harmonic_fit, mixed_cut, song_key, tempo_fit, valid_bpm
+from hyphy_curator.transition_evidence import RecordingRef, StemFit, TransitionRef, _exact_recording_ref
+
+
+def _artist_ids(values):
+    if isinstance(values, (str, bytes)):
+        raise ValueError("Artist evidence requires a collection of exact artist IDs.")
+    ids = frozenset(values)
+    if not all(isinstance(value, str) and value.strip() for value in ids):
+        raise ValueError("Artist IDs must be nonempty strings.")
+    return ids
+
+
+@dataclass(frozen=True)
+class RecordingAffinityEvidence:
+    """Independent catalog evidence bound to one exact recording reference.
+
+    Supply the complete verified artist credit IDs or leave them empty. Artist
+    IDs must use the same identity namespace as the supplied radio evidence.
+    """
+
+    recording: Recording
+    source: str
+    artist_ids: frozenset[str] = frozenset()
+    rejection_reason: str | None = None
+
+    def __post_init__(self):
+        if (not isinstance(self.recording, Recording) or not _exact_recording_ref(self.recording.ref)
+                or not isinstance(self.source, str) or not self.source.strip()):
+            raise ValueError("Affinity evidence requires an exact recording and an independent source.")
+        if self.rejection_reason is not None and (not isinstance(self.rejection_reason, str)
+                                                   or not self.rejection_reason.strip()):
+            raise ValueError("A rejected recording needs an explicit reason.")
+        object.__setattr__(self, "artist_ids", _artist_ids(self.artist_ids))
+
+
+_GENRE_WEIGHT = {"recording": 1.0, "listenbrainz:recording": 1.0, RELEASE_GROUP_TAG: 0.4}
+
+
+def _affinity_edges(radios, as_of):
+    edges = {}
+    for radio in radios:
+        if (not isinstance(radio, ArtistRadio) or not isinstance(radio.artist_id, str) or not radio.artist_id.strip()
+                or not isinstance(radio.source_url, str) or not radio.source_url.strip()
+                or not isinstance(radio.observed_at, datetime) or radio.observed_at.utcoffset() is None
+                or not timedelta(0) <= as_of - radio.observed_at <= timedelta(days=7)):
+            continue
+        for artist_id, _ in radio.related_artists:
+            if isinstance(artist_id, str) and artist_id.strip() and artist_id != radio.artist_id:
+                edges.setdefault((radio.artist_id, artist_id), radio.source_url)
+    return edges
+
+
+def _credit_link(artists, anchors, edges):
+    if shared := artists & anchors:
+        return {"kind": "shared_credit", "artist_ids": sorted(shared)}
+    for anchor in sorted(anchors):
+        for artist in sorted(artists):
+            if source := edges.get((anchor, artist)):
+                return {"kind": "artist_relationship", "from_artist_id": anchor,
+                        "to_artist_id": artist, "source": source}
+    return None
+
+
+def _genre_evidence(recording, expected):
+    tags = {genre_label(tag) for tag in recording.genres} - {""}
+    basis = recording.genre_evidence
+    weight = _GENRE_WEIGHT.get(basis, 0.0)
+    matched = expected & tags
+    evidence = {"expected": sorted(expected), "matched": sorted(matched),
+                "recording_genres": sorted(tags), "basis": basis, "weight": weight}
+    if not expected:
+        return evidence, "not_required"
+    if not tags or weight != 1.0:
+        return evidence, "unknown"
+    return evidence, "matching" if matched else "conflicting"
+
+
+def evaluate_played_affinity(
+    played: tuple[RecordingRef, ...],
+    verified_handoffs: tuple[TransitionRef, ...],
+    recordings: tuple[RecordingAffinityEvidence, ...],
+    *,
+    as_of: datetime,
+    seed_artist_ids=(),
+    artist_radios=(),
+    expected_genres=(),
+    expected_genres_by_entry=None,
+):
+    """Grade follow-ups from one playback run against independent evidence.
+
+    Provide the ordered playback observations even if some handoffs lack
+    verification. Each handoff must have one unambiguous recording-pair
+    receipt. The opener is outside this gate. A genre change applies from
+    its 1-based played entry until the next change. An active genre brief
+    needs recording-level genre evidence to support an affinity verdict.
+    """
+    if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
+        raise ValueError("Affinity evaluation needs a timezone-aware observation time.")
+    played = tuple(played)
+    handoffs = tuple(verified_handoffs)
+    if (not all(_exact_recording_ref(ref) for ref in played)
+            or not all(isinstance(pair, tuple) and len(pair) == 2
+                       and all(_exact_recording_ref(ref) for ref in pair) for pair in handoffs)):
+        raise ValueError("Playback observations require exact recording references.")
+    facts = {}
+    for fact in recordings:
+        if not isinstance(fact, RecordingAffinityEvidence) or fact.recording.ref in facts:
+            raise ValueError("Supply one affinity evidence row per exact recording.")
+        facts[fact.recording.ref] = fact
+
+    edges = _affinity_edges(artist_radios, as_of)
+    seed = _artist_ids(seed_artist_ids)
+    directions = {entry: {genre_label(value) for value in genres} - {""}
+                  for entry, genres in (expected_genres_by_entry or {}).items()}
+    if any(type(entry) is not int or entry < 1 for entry in directions):
+        raise ValueError("Genre direction changes need positive played entry numbers.")
+    genres = directions.get(1, {genre_label(value) for value in expected_genres} - {""})
+    pairs = tuple(zip(played, played[1:]))
+    confirmed, occurrences = Counter(handoffs), Counter(pairs)
+    lineage = []
+    if played and (opener := facts.get(played[0])) and opener.artist_ids and not opener.rejection_reason:
+        _, opener_genre = _genre_evidence(opener.recording, genres)
+        anchored = opener_genre in ("matching", "not_required") and (not seed or bool(seed & opener.artist_ids))
+        lineage.append((played[0], opener.artist_ids, anchored))
+
+    followups = []
+    for entry, pair in enumerate(pairs, 2):
+        outgoing, incoming = pair
+        genres = directions.get(entry, genres)
+        row = {"entry": entry, "outgoing": outgoing, "incoming": incoming, "affinity": "unknown", "rotation": "unknown"}
+        followups.append(row)
+        if confirmed[pair] != 1 or occurrences[pair] != 1:
+            row["reason"] = "matching completed handoff evidence is unavailable"
+            continue
+        fact = facts.get(incoming)
+        if fact is None:
+            row["reason"] = "exact recording provenance is unavailable"
+            continue
+        row.update(recording_source=fact.source, artist_ids=sorted(fact.artist_ids))
+        if fact.rejection_reason:
+            row.update(affinity="rejected", reason=fact.rejection_reason)
+            continue
+        prior = facts.get(outgoing)
+        if prior and not prior.rejection_reason and prior.artist_ids and fact.artist_ids:
+            row["rotation"] = "repeat" if prior.artist_ids & fact.artist_ids else "distinct"
+        seed_link = _credit_link(fact.artist_ids, seed, edges)
+        recent_link = anchored_link = None
+        for ref, artists, anchored in reversed(lineage):
+            if link := _credit_link(fact.artist_ids, artists, edges):
+                link.update(recording=ref, seed_anchored=anchored)
+                recent_link = recent_link or link
+                if anchored:
+                    anchored_link = link
+                    break
+        row.update(seed_link=seed_link, history_link=recent_link, seed_history_link=anchored_link)
+        row["genre"], genre_status = _genre_evidence(fact.recording, genres)
+        seed_supported = bool(seed_link or anchored_link)
+        if genre_status == "conflicting":
+            row.update(affinity="rejected", reason="recording genre conflicts with the current brief")
+        elif genre_status == "unknown":
+            row["reason"] = "recording-level genre evidence for the current brief is unavailable"
+        elif (not seed or seed_supported) and recent_link:
+            row.update(affinity="related", reason="verified credit evidence connects the recording to the set")
+        else:
+            row["reason"] = "sourced credit connection to the seed or played history is unavailable"
+        if fact.artist_ids and row["affinity"] != "rejected":
+            lineage.append((incoming, fact.artist_ids, row["affinity"] == "related" and seed_supported))
+
+    counts = Counter(row["affinity"] for row in followups)
+    all_related = False if counts["rejected"] else True if followups and counts["related"] == len(followups) else None
+    return {"scope": "played-recording-affinity", "followups": followups,
+            "affinity_counts": {key: counts[key] for key in ("related", "unknown", "rejected")},
+            "all_followups_related": all_related,
+            "adjacent_repeated_credits": sum(row["rotation"] == "repeat" for row in followups)}
 
 
 def evaluate_proposal(proposal, expected_genres=(), *, tempo_tolerance_percent=8.0):
