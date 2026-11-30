@@ -149,6 +149,34 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual([row.recording.ref for row in plan.selections[:2]],[opening.ref,bridge.ref])
             self.assertIn(plan.selections[-1].recording,options)
 
+    def test_solo_credit_bridge_survives_eight_higher_ranked_collaborations(self):
+        opening = song("opening", "Seed")
+        collaborations = tuple(replace(song(f"collab-{i}", "North"), artists=("North", "South"))
+                               for i in range(8))
+        solos = tuple(song(f"solo-{i}", artist, bpm=126)
+                      for i, artist in enumerate(("North", "South", "North", "South")))
+        brief = SetBrief("Seed", 750, 150, ("house",), 124)
+        radio = ArtistRadio(SEED_ID, "Seed", NOW, "", (opening, *collaborations), ())
+        prefix = curate(brief, as_of=NOW, radio=radio, max_new_tracks=1)
+        kwargs = dict(as_of=NOW, radio=radio, prefix=prefix, max_new_tracks=4)
+
+        plan = curate(brief, candidates=solos, **kwargs)
+        self.assertEqual(plan.selections[:1], prefix.selections)
+        self.assertEqual(plan.unfilled_seconds, 0)
+        self.assertEqual({row.recording for row in plan.selections[1:]}, set(solos))
+        self.assertTrue(all(a.recording.credits.isdisjoint(b.recording.credits)
+                            for a, b in zip(plan.selections, plan.selections[1:])))
+
+        partial = curate(brief, **kwargs)
+        self.assertIn(partial.selections[-1].recording, collaborations)
+        self.assertEqual(partial.unfilled_seconds, 450)
+
+        tail_brief = replace(brief, duration_seconds=300)
+        tail_prefix = replace(prefix, brief=tail_brief, unfilled_seconds=150)
+        completed = curate(tail_brief, as_of=NOW, radio=radio, candidates=solos, prefix=tail_prefix)
+        self.assertIn(completed.selections[-1].recording, collaborations)
+        self.assertEqual(completed.unfilled_seconds, 0)
+
     def test_clean_measured_stems_outweigh_release_tag_uncertainty(self):
         opening = song("opening","Seed")
         clean = song("clean","Artist B",genre_evidence="listenbrainz:release-group")
