@@ -56,6 +56,8 @@ BROAD_GENRES = frozenset(("dance", "electronic", "music", "various", "unknown"))
 TEMPO_DRIFT_ALLOWANCE = 4.0
 SEQUENCE_HORIZON = 3
 SEQUENCE_WIDTH = 8
+RELEASE_GROUP_TAG = "listenbrainz:release-group"
+RELEASE_TAG_FALLBACK = "genre supported only by a ListenBrainz release-group tag"
 
 
 @dataclass(frozen=True)
@@ -206,10 +208,13 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         key = chart.source, chart.name, chart.genre, chart.market
         if key not in active or chart.observed_at > active[key].observed_at:
             active[key] = chart
+    genre_charts = {}
     for chart in active.values():
         for entry in chart.entries:
             if 1 <= entry.rank <= 100:
                 chart_ranks.setdefault(entry.recording.ref, []).append((entry.rank, chart.name))
+                if chart.source_url:
+                    genre_charts.setdefault(entry.recording.ref, set()).add(genre_label(chart.genre))
 
     def popularity(track):
         value = track.popularity_percentile
@@ -264,6 +269,12 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             return direction.target_bpm
         return context.tempo_total / context.tempo_duration if context.tempo_duration else None
 
+    def release_tag_only(track):
+        return (track.genre_evidence == RELEASE_GROUP_TAG and anchor not in track.credits
+                and not (radio_is_fresh and radio.source_url
+                         and (track.ref in radio_refs or track.credits & related))
+                and not genres.intersection(genre_charts.get(track.ref, ())))
+
     def ranking(track, context, center):
         previous = context.previous
         evidence = []
@@ -282,8 +293,13 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                 score += min(2.5, log1p(count) / 6)
                 evidence.append(f"{count:,} listens in the artist-radio snapshot")
         if genres & {genre_label(value) for value in track.genres}:
-            score += 2
-            evidence.append("catalog genre matches brief")
+            if release_tag_only(track):
+                evidence.append(RELEASE_TAG_FALLBACK)
+            else:
+                score += 2
+                evidence.append({"listenbrainz:recording": "ListenBrainz recording genre matches brief",
+                                 RELEASE_GROUP_TAG: "ListenBrainz release-group genre matches brief"}
+                                .get(track.genre_evidence, "catalog genre matches brief"))
         if chart_ranks.get(track.ref):
             rank, chart = min(chart_ranks[track.ref])
             score += 2 * (101 - rank) / 100
@@ -318,6 +334,23 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         score -= max((context.counts[name] for name in artists_by_ref[track.ref]), default=0) * 1.5
         return score, tuple(evidence)
 
+    def has_successor(track, used):
+        return any(identities[other.ref] not in used
+                   and artists_by_ref[track.ref].isdisjoint(artists_by_ref[other.ref])
+                   and (track.ref, other.ref) not in feedback.rejected_edges for other in eligible)
+
+    def beam_cut(ranked, can_continue):
+        kept = ranked[:SEQUENCE_WIDTH]
+        if len(ranked) <= SEQUENCE_WIDTH or not feedback.rejected_edges or any(map(can_continue, kept)):
+            return kept
+        # Every retained path dead-ends on a known edge/credit/duplicate.
+        # Check at most one additional beam width for a viable bridge.
+        for choice in ranked[SEQUENCE_WIDTH:2 * SEQUENCE_WIDTH]:
+            if can_continue(choice):
+                kept[-1] = choice
+                break
+        return kept
+
     def options(context):
         previous = context.previous
         center = set_tempo(context)
@@ -343,15 +376,24 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                 lead = min(lead, int(track.duration_seconds))
             stems = pairs.get((previous.ref, track.ref)) if previous else None
             ranked.append((unknown, score, Selection(track, context.offset, lead, reasons, stems)))
-        return sorted(ranked, key=lambda row: (row[0], -row[1], row[2].recording.ref))[:SEQUENCE_WIDTH]
+        ranked.sort(key=lambda row: (row[0], -row[1], row[2].recording.ref))
+
+        def can_continue(choice):
+            row = choice[2]
+            return (context.offset + row.proposed_lead_seconds >= brief.duration_seconds
+                    or has_successor(row.recording, context.used_songs | {identities[row.recording.ref]}))
+
+        return beam_cut(ranked, can_continue)
 
     def continuation(context, horizon):
         if horizon == 1:
             return tuple(row for _, _, row in options(context)[:1])
         # Keep a few alternative sequences open before committing the first
-        # track. Prefer proposed lead time, then known tempo and pair fit.
+        # track. Prefer coverage, known tempo and total musical fit. An
+        # in-family recording tag contributes two points, less than a
+        # measured clash; a release tag never makes a recording infeasible.
         beam = [(context, (), (), 0.0)]
-        for _ in range(horizon):
+        for depth in range(horizon):
             expanded = []
             for tail, sequence, unknowns, score in beam:
                 choices = options(tail) if tail.offset < brief.duration_seconds else ()
@@ -361,10 +403,19 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                     ref = row.recording.ref
                     expanded.append((tail.append(row, identities[ref], artists_by_ref[ref]),
                                      (*sequence, row), (*unknowns, unknown), score + local_score))
-            beam = sorted(expanded, key=lambda node: (
-                -node[0].offset,
-                sum(node[2]), node[2], -node[3], tuple(row.recording.ref for row in node[1]),
-            ))[:SEQUENCE_WIDTH]
+            def priority(node):
+                tail, sequence, unknowns, score = node
+                release_only = tuple(RELEASE_TAG_FALLBACK in row.reasons for row in sequence)
+                return (-tail.offset, sum(unknowns), unknowns, -score, release_only,
+                        tuple(row.recording.ref for row in sequence))
+
+            expanded.sort(key=priority)
+            if depth + 1 == horizon:
+                beam = expanded[:SEQUENCE_WIDTH]
+            else:
+                beam = beam_cut(expanded, lambda node: node[0].offset >= brief.duration_seconds
+                                or (node[0].previous is not None
+                                    and has_successor(node[0].previous, node[0].used_songs)))
         return beam[0][1]
 
     while state.offset < brief.duration_seconds:

@@ -10,7 +10,7 @@ from hyphy_curator.curation import Selection, SetBrief, SetDirection, SetProposa
 from hyphy_curator.federation import FederatedCatalog
 from hyphy_curator.rolling import CATALOG_RETRY_INTERVAL, GENRE_REFRESH_INTERVAL, RollingCurator
 from hyphy_curator.sources import ItunesDance, ItunesSearch, ListenBrainzGenres, resolve_artist
-from hyphy_curator.transition_evidence import StemFit, read_stem_evidence
+from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, read_stem_evidence
 
 from catalog_fixtures import NOW, SEED_ID, song
 
@@ -59,6 +59,120 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([row.recording for row in programmed.selections], [opener, bridge, chart_lead])
         self.assertLess(sum(row.stems.vocal_overlap for row in programmed.selections[1:]),
                         sum(row.stems.vocal_overlap for row in greedy.selections[1:]))
+
+    def test_recording_tag_or_sourced_neighbor_precedes_release_only_popularity(self):
+        for family, genre in (("Christian & Gospel", "Christian & Gospel"), ("house", "house")):
+            with self.subTest(family=family):
+                seed = song("opening", "Seed", genre)
+                weak = song("weak", "Distant artist", genre, genre_evidence="listenbrainz:release-group",
+                            popularity_percentile=99, popularity_observed_at=NOW.isoformat())
+                tagged = song("recording", "Recording artist", genre, bpm=124,
+                              genre_evidence="listenbrainz:recording")
+                related = song("peer", "Adjacent artist", genre, bpm=124,
+                               genre_evidence="listenbrainz:release-group")
+                radio = ArtistRadio(SEED_ID,"Seed",NOW,"https://example.com/radio",(),
+                                    (("peer-id","Adjacent artist"),))
+                brief = SetBrief("Seed",300,150,(family,),124)
+                for stronger, reason in ((tagged,"ListenBrainz recording genre matches brief"),
+                                         (related,"related artist in the sourced radio snapshot")):
+                    plan = curate(brief,as_of=NOW,radio=radio,candidates=(seed,weak,stronger))
+                    self.assertEqual([row.recording.ref for row in plan.selections],[seed.ref,stronger.ref])
+                    self.assertIn(reason,plan.selections[-1].reasons)
+                    self.assertEqual(plan.selections[-1].recording.source_url,stronger.source_url)
+
+    def test_release_tag_fallback_waits_for_budgeted_search_and_refills_without_search(self):
+        seed = song("opening","Seed","gospel")
+        weak = song("weak","Distant artist","gospel",genre_evidence="listenbrainz:release-group")
+        second_weak = replace(weak, recording_id="weak2", title="Another",artists=("Unconnected",))
+        matched = song("connected","Neighbor","gospel")
+        radio = ArtistRadio(SEED_ID,"Seed",NOW,"https://example.com/graph",(),(("peer","Neighbor"),))
+        brief = SetBrief("Seed",450,150,("gospel",))
+        prefix = curate(brief,as_of=NOW,radio=radio,candidates=(seed,),max_new_tracks=1)
+
+        class Catalog:
+            def search_artist(self, artist, *, limit):
+                self.calls.append(artist)
+                return (matched,) if self.match else ()
+
+        for match in (True,False):
+            search = Catalog()
+            search.calls,search.match = [],match
+            runner = RollingCurator(brief,radio,search,catalog={weak.ref:weak,second_weak.ref:second_weak})
+            plan,attempts = runner.refill(NOW,prefix=prefix,search_budget=1,max_new_tracks=1)
+            self.assertEqual(search.calls,["Neighbor"])
+            self.assertEqual(len(attempts),1)
+            self.assertEqual(plan.selections[:1],prefix.selections)
+            if match:
+                self.assertEqual(plan.selections[1].recording,matched)
+            else:
+                self.assertIn(plan.selections[1].recording,(weak,second_weak))
+                self.assertIn("genre supported only by a ListenBrainz release-group tag",plan.selections[1].reasons)
+                later,attempts = runner.refill(NOW,prefix=plan,search_budget=0)
+                self.assertEqual(later.selections[:2],plan.selections)
+                self.assertEqual({row.recording for row in later.selections[1:]},{weak,second_weak})
+                self.assertEqual((later.unfilled_seconds,attempts),(0,()))
+
+    def test_sparse_house_release_tags_can_supply_two_hours(self):
+        opening = song("opener","Seed")
+        tracks = tuple(song(str(i),f"Artist {i}",genre_evidence="listenbrainz:release-group") for i in range(47))
+        radio = ArtistRadio(SEED_ID,"Seed",NOW,"",(opening,),())
+        brief = SetBrief("Seed",7200,150,("house",),124)
+        plan = curate(brief,as_of=NOW,radio=radio,candidates=tracks)
+        self.assertEqual(plan.selections[0].recording,opening)
+        self.assertEqual(plan.unfilled_seconds,0)
+        self.assertEqual({row.recording.ref for row in plan.selections[1:]},{t.ref for t in tracks})
+
+    def test_release_tag_can_bridge_into_recording_with_a_rejected_reverse_edge(self):
+        opening = song("opener","Seed")
+        bridge = song("bridge","Bridge artist",genre_evidence="listenbrainz:release-group")
+        strong = song("strong","Strong artist",genre_evidence="listenbrainz:recording")
+        feedback = PlaybackFeedback(rejected_edges=frozenset({(strong.ref,bridge.ref)}))
+        radio = ArtistRadio(SEED_ID,"Seed",NOW,"",(opening,),())
+        plan = curate(SetBrief("Seed",450,150,("house",),124),as_of=NOW,radio=radio,
+                      candidates=(strong,bridge),playback_feedback=feedback)
+        self.assertEqual([row.recording for row in plan.selections],[opening,bridge,strong])
+        self.assertEqual(plan.unfilled_seconds,0)
+
+    def test_weak_cross_provider_bridge_survives_eight_stronger_dead_ends(self):
+        opening = replace(song("opening","Seed"),source="beatport")
+        bridge = replace(song("bridge","Bridge",genre_evidence="listenbrainz:release-group",
+                              popularity_percentile=100,popularity_observed_at=NOW.isoformat()),source="apple")
+        ends = tuple(song(f"end-{i}",f"Artist {i}",bpm=128,genre_evidence="listenbrainz:recording")
+                     for i in range(8))
+        blocked = frozenset((left.ref,right.ref) for left in ends for right in (*ends,bridge) if left!=right)
+        for bpm in (128,124):
+            options = tuple(replace(track,bpm=bpm) for track in ends)
+            plan = curate(SetBrief("Seed",450,150,("house",),124),as_of=NOW,
+                          radio=ArtistRadio(SEED_ID,"Seed",NOW,"",(opening,),()), candidates=(*options,bridge),
+                          playback_feedback=PlaybackFeedback(rejected_edges=blocked))
+            self.assertEqual(plan.unfilled_seconds,0)
+            self.assertEqual([row.recording.ref for row in plan.selections[:2]],[opening.ref,bridge.ref])
+            self.assertIn(plan.selections[-1].recording,options)
+
+    def test_clean_measured_stems_outweigh_release_tag_uncertainty(self):
+        opening = song("opening","Seed")
+        clean = song("clean","Artist B",genre_evidence="listenbrainz:release-group")
+        clash = song("clash","Artist A",genre_evidence="listenbrainz:recording")
+        stems = {(opening.ref,clash.ref):StemFit("fixture",1,1,1),
+                 (opening.ref,clean.ref):StemFit("fixture",0,0,0)}
+        for bpm in (124,None):
+            plan = curate(SetBrief("Seed",300,150,("house",),124),as_of=NOW,
+                          radio=ArtistRadio(SEED_ID,"Seed",NOW,"",(opening,),()),
+                          candidates=(replace(clash,bpm=bpm),clean),stem_evidence=stems)
+            self.assertEqual(plan.selections[-1].recording,clean)
+            self.assertEqual(plan.selections[-1].stems.adjustment,-1.25)
+
+    def test_release_group_recording_with_independent_genre_chart_remains_selectable(self):
+        opening = song("opening","Seed")
+        lead = song("lead","Artist",genre_evidence="listenbrainz:release-group")
+        chart = Chart("independent","Current house","house","US",NOW,"https://example.com/chart",
+                      (ChartEntry(1,lead),))
+        radio = ArtistRadio(SEED_ID,"Seed",NOW,"",(),())
+        plan = curate(SetBrief("Seed",300,150,("house",)),as_of=NOW,radio=radio,
+                      candidates=(opening,lead),charts=(chart,))
+        self.assertEqual(plan.selections[-1].recording,lead)
+        self.assertIn("rank 1 on Current house",plan.selections[-1].reasons)
+        self.assertNotIn("genre supported only by a ListenBrainz release-group tag",plan.selections[-1].reasons)
 
     def test_genre_adapter_uses_stable_pages_and_ignores_artist_only_tags(self):
         ids = [f"0000000{i}-0000-0000-0000-00000000000{i}" for i in range(1,4)]

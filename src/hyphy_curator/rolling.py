@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
-from hyphy_curator.curation import SetBrief, SetProposal, curate, genre_label, mixed_cut
+from hyphy_curator.curation import RELEASE_TAG_FALLBACK, SetBrief, SetProposal, curate, genre_label, mixed_cut
 from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, TransitionRef
 
 GENRE_REFRESH_INTERVAL = timedelta(minutes=2)
@@ -61,7 +61,12 @@ class RollingCurator:
 
         draft = plan()
         existing = len(prefix.selections) if prefix else 0
-        if draft.unfilled_seconds == 0 or len(draft.selections) - existing == max_new_tracks:
+        def filled_with_supported_leads(proposal):
+            suffix = proposal.selections[existing:]
+            return ((proposal.unfilled_seconds == 0 or len(suffix) >= max_new_tracks)
+                    and all(RELEASE_TAG_FALLBACK not in row.reasons for row in suffix))
+
+        if filled_with_supported_leads(draft):
             return draft, ()
 
         history = prefix.selections if prefix else ()
@@ -157,7 +162,7 @@ class RollingCurator:
             self.lookup_retry_after.pop(retry_key, None)
             self.searched_artists.add(key)
             draft = plan()
-            if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
+            if filled_with_supported_leads(draft):
                 return draft, tuple(attempts)
 
         for genre in sorted(genres, key=lambda name: (
@@ -181,6 +186,6 @@ class RollingCurator:
             self.lookup_retry_after.pop(retry_key, None)
             self.genre_pages[genre] = page + 1 if found else None
             draft = plan()
-            if draft.unfilled_seconds == 0 or len(draft.selections) - existing >= max_new_tracks:
+            if filled_with_supported_leads(draft):
                 break
         return draft, tuple(attempts)
