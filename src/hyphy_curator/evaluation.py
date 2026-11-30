@@ -42,6 +42,38 @@ class RecordingAffinityEvidence:
         object.__setattr__(self, "artist_ids", _artist_ids(self.artist_ids))
 
 
+@dataclass(frozen=True)
+class PlayedHandoff:
+    """Verified recording pair for one occurrence in the played sequence."""
+
+    incoming_entry: int
+    outgoing: RecordingRef
+    incoming: RecordingRef
+
+    def __post_init__(self):
+        if (type(self.incoming_entry) is not int or self.incoming_entry < 2
+                or not _exact_recording_ref(self.outgoing) or not _exact_recording_ref(self.incoming)):
+            raise ValueError("A played handoff needs an exact pair and an incoming entry of two or later.")
+
+
+def _confirmed_handoff_entries(pairs, handoffs):
+    if any(isinstance(receipt, PlayedHandoff) for receipt in handoffs):
+        if not all(isinstance(receipt, PlayedHandoff) for receipt in handoffs):
+            raise ValueError("Use the same evidence format for every handoff in the run.")
+        counts = Counter(receipt.incoming_entry for receipt in handoffs)
+        return {receipt.incoming_entry for receipt in handoffs
+                if counts[receipt.incoming_entry] == 1
+                and receipt.incoming_entry <= len(pairs) + 1
+                and pairs[receipt.incoming_entry - 2] == (receipt.outgoing, receipt.incoming)}
+
+    if not all(isinstance(pair, tuple) and len(pair) == 2
+               and all(_exact_recording_ref(ref) for ref in pair) for pair in handoffs):
+        raise ValueError("Playback observations require exact recording references.")
+    confirmed, occurrences = Counter(handoffs), Counter(pairs)
+    return {entry for entry, pair in enumerate(pairs, 2)
+            if confirmed[pair] == 1 and occurrences[pair] == 1}
+
+
 _GENRE_WEIGHT = {"recording": 1.0, "listenbrainz:recording": 1.0, RELEASE_GROUP_TAG: 0.4}
 
 
@@ -86,7 +118,7 @@ def _genre_evidence(recording, expected):
 
 def evaluate_played_affinity(
     played: tuple[RecordingRef, ...],
-    verified_handoffs: tuple[TransitionRef, ...],
+    verified_handoffs: tuple[TransitionRef, ...] | tuple[PlayedHandoff, ...],
     recordings: tuple[RecordingAffinityEvidence, ...],
     *,
     as_of: datetime,
@@ -98,8 +130,9 @@ def evaluate_played_affinity(
     """Grade follow-ups from one playback run against independent evidence.
 
     Provide the ordered playback observations even if some handoffs lack
-    verification. Each handoff must have one unambiguous recording-pair
-    receipt. The opener is outside this gate. A genre change applies from
+    verification. Use PlayedHandoff to bind a receipt to a 1-based incoming
+    entry even when recording pairs recur. Pair-only receipts can verify a
+    pair that occurs once in the run. The opener is outside this gate. A genre change applies from
     its 1-based played entry until the next change. An active genre brief
     needs recording-level genre evidence to support an affinity verdict.
     """
@@ -107,9 +140,7 @@ def evaluate_played_affinity(
         raise ValueError("Affinity evaluation needs a timezone-aware observation time.")
     played = tuple(played)
     handoffs = tuple(verified_handoffs)
-    if (not all(_exact_recording_ref(ref) for ref in played)
-            or not all(isinstance(pair, tuple) and len(pair) == 2
-                       and all(_exact_recording_ref(ref) for ref in pair) for pair in handoffs)):
+    if not all(_exact_recording_ref(ref) for ref in played):
         raise ValueError("Playback observations require exact recording references.")
     facts = {}
     for fact in recordings:
@@ -125,7 +156,7 @@ def evaluate_played_affinity(
         raise ValueError("Genre direction changes need positive played entry numbers.")
     genres = directions.get(1, {genre_label(value) for value in expected_genres} - {""})
     pairs = tuple(zip(played, played[1:]))
-    confirmed, occurrences = Counter(handoffs), Counter(pairs)
+    confirmed_entries = _confirmed_handoff_entries(pairs, handoffs)
     lineage = []
     if played and (opener := facts.get(played[0])) and opener.artist_ids and not opener.rejection_reason:
         _, opener_genre = _genre_evidence(opener.recording, genres)
@@ -138,7 +169,7 @@ def evaluate_played_affinity(
         genres = directions.get(entry, genres)
         row = {"entry": entry, "outgoing": outgoing, "incoming": incoming, "affinity": "unknown", "rotation": "unknown"}
         followups.append(row)
-        if confirmed[pair] != 1 or occurrences[pair] != 1:
+        if entry not in confirmed_entries:
             row["reason"] = "matching completed handoff evidence is unavailable"
             continue
         fact = facts.get(incoming)
