@@ -341,10 +341,10 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
 
     def beam_cut(ranked, can_continue):
         kept = ranked[:SEQUENCE_WIDTH]
-        if len(ranked) <= SEQUENCE_WIDTH or not feedback.rejected_edges or any(map(can_continue, kept)):
+        if len(ranked) <= SEQUENCE_WIDTH or any(map(can_continue, kept)):
             return kept
-        # Every retained path dead-ends on a known edge/credit/duplicate.
-        # Check at most one additional beam width for a viable bridge.
+        # Every retained path dead-ends on an edge, credit or duplicate.
+        # Check one additional beam width and keep the ranked partial paths.
         for choice in ranked[SEQUENCE_WIDTH:2 * SEQUENCE_WIDTH]:
             if can_continue(choice):
                 kept[-1] = choice
