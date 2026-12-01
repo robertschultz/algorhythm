@@ -1,5 +1,6 @@
 """Recommend concrete recordings for a DJ opener from bounded catalog evidence."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from itertools import islice
@@ -216,12 +217,15 @@ def _popularity(track, as_of):
         return -1.0
 
 
+def _matching_evidence(brief, tracks, as_of, eligible):
+    return tuple(track for track in tracks
+                 if _fits(brief, track, as_of) and (eligible is None or eligible(track)))
+
+
 def _shortlist(brief, tracks, as_of, limit):
     wanted = frozenset(brief.genres)
     ranked = []
     for position, track in enumerate(tracks):
-        if not _fits(brief, track, as_of):
-            continue
         matching_genres = wanted.intersection(genre_label(value) for value in track.genres)
         popularity = _popularity(track, as_of)
         rank = (-bool(matching_genres), -popularity, track.duration_seconds is None,
@@ -250,19 +254,21 @@ def _shortlist(brief, tracks, as_of, limit):
     return tuple(choices)
 
 
-def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover, as_of=None):
+def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover, as_of=None,
+                      eligible: Callable[[Recording], bool] | None = None):
     """Return ranked alternatives for the first track, with playback unverified.
 
     Cached recordings can satisfy the request without a network lookup. A cold
-    lookup is bounded and transport-free. An empty result means the available
-    evidence could not support an opening for the supplied brief.
+    lookup is bounded and transport-free. Eligibility screens matching rows
+    from both sources before ranking and deduplication. An empty result means
+    the available evidence could not support the supplied brief.
     """
     if not isinstance(brief, OpeningBrief) or type(limit) is not int or not 1 <= limit <= MAX_LEADS:
         raise ValueError("Supply an opening brief and a limit between one and three.")
     as_of = datetime.now(timezone.utc) if as_of is None else as_of
     if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
         raise ValueError("Opening evidence needs an aware observation time.")
-    cached = tuple(islice(evidence, MAX_EVIDENCE))
+    cached = _matching_evidence(brief, islice(evidence, MAX_EVIDENCE), as_of, eligible)
     ranked = _shortlist(brief, cached, as_of, limit)
     if len(ranked) == limit or discover is None:
         return ranked
@@ -273,4 +279,5 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
         fresh = tuple(islice(discovered, MAX_CATALOG_RESULTS))
     except (OSError, KeyError, TypeError, ValueError):
         return ranked
-    return _shortlist(brief, (*cached, *fresh), as_of, limit)
+    matches = _matching_evidence(brief, fresh, as_of, eligible)
+    return _shortlist(brief, (*cached, *matches), as_of, limit)

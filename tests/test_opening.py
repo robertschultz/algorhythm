@@ -74,6 +74,19 @@ class OpeningRecommendations(unittest.TestCase):
         timeout.assert_called_once()
         self.assertEqual(recommend_opening(brief, evidence=(), discover=None, as_of=NOW), ())
 
+    def test_eligibility_screens_warm_and_cold_rows_before_ranking(self):
+        brief = OpeningBrief(genres=("Dance",), start_year=1990, end_year=1999)
+        warm = (record(1, title="Same Recording"), record(2), record(3))
+        cold = (record(4), record(5, title="Same Recording"), record(6))
+        exhausted = {warm[0].ref, warm[1].ref, cold[0].ref}
+        discover = Mock(return_value=CatalogSearchResult(cold, ()))
+
+        leads = recommend_opening(brief, evidence=warm, discover=discover, as_of=NOW,
+                                  eligible=lambda track: track.ref not in exhausted)
+
+        self.assertEqual([lead.reference for lead in leads], [warm[2].ref, cold[1].ref, cold[2].ref])
+        discover.assert_called_once_with(brief, as_of=NOW)
+
     def test_invalid_bounds(self):
         for years in ((True, None), (2000, 1999), (1890, 1900)):
             with self.subTest(years=years), self.assertRaises(ValueError):
