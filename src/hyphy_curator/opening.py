@@ -1,5 +1,6 @@
 """Recommend concrete recordings for a DJ opener from bounded catalog evidence."""
 
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -7,6 +8,8 @@ from itertools import islice
 import json
 from math import isfinite
 import re
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -22,8 +25,13 @@ MAX_EVIDENCE = 128
 MIN_TRACK_SECONDS = 45
 MAX_TRACK_SECONDS = 20 * 60
 CATALOG_TIMEOUT_SECONDS = 2.5
+HISTORICAL_CACHE_SIZE = 24
+HISTORICAL_CACHE_SECONDS = 6 * 60 * 60
 MUSICBRAINZ_RECORDINGS = "https://musicbrainz.org/ws/2/recording"
 MBID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+EDITION_MARKER = re.compile(r"\b(?:mix|remix|edit|version|dub|remaster(?:ed)?|rework|live)\b", re.I)
+EDITION_SUFFIX = re.compile(r"^(?P<title>.+?)\s+(?:\((?P<paren>[^)]+)\)|\[(?P<bracket>[^\]]+)\])$")
+EDITION_YEAR = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])")
 DANCE_STYLES = (
     "dance", "dance pop", "eurodance", "indie dance", "house", "deep house",
     "tech house", "progressive house", "techno", "trance", "breakbeat", "garage", "uk garage",
@@ -57,6 +65,22 @@ class OpeningBrief:
 
 
 @dataclass(frozen=True)
+class ReleaseEvidence:
+    """The first release of the identified catalog recording."""
+
+    recording_reference: tuple[str, str]
+    first_released_on: date
+    source_url: str
+    precision: str
+    edition: str | None = None
+
+
+@dataclass(frozen=True)
+class DatedRecording(Recording):
+    release_evidence: ReleaseEvidence | None = None
+
+
+@dataclass(frozen=True)
 class OpeningLead:
     title: str
     artists: tuple[str, ...]
@@ -66,6 +90,8 @@ class OpeningLead:
     released_on: date | None
     source_url: str
     reasons: tuple[str, ...]
+    duration_seconds: float | None = None
+    release_evidence: ReleaseEvidence | None = None
 
 
 def _valid_label(value, maximum):
@@ -136,14 +162,23 @@ def _musicbrainz_recordings(brief, *, fetch=_bounded_json, pacer=PROCESS_PACER):
         artists = _names(row.get("artist-credit"), 120)
         if not _valid_label(title, 180) or not artists:
             continue
+        title, edition = _edition(title, row.get("disambiguation"))
+        if title is None:
+            continue
         tags = _names(row.get("tags"), 60)
-        release = _release_date_lower_bound(row.get("first-release-date"))
+        raw_date = row.get("first-release-date")
+        release = _release_date_lower_bound(raw_date)
         duration = row.get("length")
         identifier = row["id"]
-        records.append(Recording(
-            "musicbrainz", identifier, title, artists, "https://musicbrainz.org/recording/" + identifier,
-            tags, released_on=release, duration_seconds=duration / 1000 if type(duration) is int else None,
-            genre_evidence="musicbrainz:recording-tag" if tags else None,
+        link = "https://musicbrainz.org/recording/" + identifier
+        date_evidence = None
+        if release is not None:
+            precision = ("year", "month", "day")[raw_date.count("-")]
+            date_evidence = ReleaseEvidence(("musicbrainz", identifier), release, link, precision, edition)
+        records.append(DatedRecording(
+            "musicbrainz", identifier, title, artists, link, tags, version=edition,
+            released_on=release, duration_seconds=duration / 1000 if type(duration) is int else None,
+            genre_evidence="musicbrainz:recording-tag" if tags else None, release_evidence=date_evidence,
         ))
     return tuple(records)
 
@@ -167,8 +202,68 @@ def _names(rows, maximum):
                  if isinstance(row, dict) and _valid_label(row.get("name"), maximum))
 
 
+def _edition(title, annotation):
+    labeled = EDITION_SUFFIX.fullmatch(title)
+    suffix = (labeled["paren"] or labeled["bracket"]).strip() if labeled else None
+    title_edition = suffix if _valid_label(suffix, 120) and EDITION_MARKER.search(suffix) else None
+    annotated_edition = annotation.strip() if _valid_label(annotation, 120) and EDITION_MARKER.search(annotation) else None
+    if title_edition and annotated_edition and normalized(title_edition) != normalized(annotated_edition):
+        return None, None
+    return (labeled["title"].strip() if title_edition else title), (title_edition or annotated_edition)
+
+
+def _verified_release(track):
+    fact = track.release_evidence if isinstance(track, DatedRecording) else None
+    if not isinstance(fact, ReleaseEvidence) or fact.recording_reference != track.ref:
+        return None
+    source, identifier = fact.recording_reference
+    if (source != "musicbrainz" or not isinstance(identifier, str) or not MBID.fullmatch(identifier)
+            or fact.source_url != track.source_url
+            or fact.source_url != "https://musicbrainz.org/recording/" + identifier
+            or type(fact.first_released_on) is not date or fact.first_released_on != track.released_on
+            or fact.precision not in ("year", "month", "day") or fact.edition != track.version):
+        return None
+    release = fact.first_released_on
+    if (fact.precision == "year" and (release.month != 1 or release.day != 1)
+            or fact.precision == "month" and release.day != 1):
+        return None
+    if fact.edition and any(int(year) > release.year for year in EDITION_YEAR.findall(fact.edition)):
+        return None
+    return fact
+
+
+class _HistoricalCatalog:
+    """Share a bounded dated page between opening and rolling lookups."""
+
+    def __init__(self, *, clock=monotonic):
+        self.clock = clock
+        self.pages = OrderedDict()
+        self.lock = Lock()
+
+    def search(self, brief, lookup):
+        with self.lock:
+            existing = self.pages.get(brief)
+            if existing and self.clock() - existing[0] < HISTORICAL_CACHE_SECONDS:
+                self.pages.move_to_end(brief)
+                return existing[1]
+            self.pages.pop(brief, None)
+        rows = tuple(row for row in islice(lookup(brief), MAX_CATALOG_RESULTS) if _verified_release(row))
+        if rows:
+            with self.lock:
+                self.pages[brief] = self.clock(), rows
+                self.pages.move_to_end(brief)
+                if len(self.pages) > HISTORICAL_CACHE_SIZE:
+                    self.pages.popitem(last=False)
+        return rows
+
+
+_HISTORICAL_CATALOG = _HistoricalCatalog()
+
+
 def _discover(brief, *, as_of):
-    if brief.title or brief.start_year is not None or brief.end_year is not None:
+    if brief.start_year is not None or brief.end_year is not None:
+        return _HISTORICAL_CATALOG.search(brief, _musicbrainz_recordings)
+    if brief.title:
         return _musicbrainz_recordings(brief)
     if brief.artist:
         return ItunesSearch(fetch=_bounded_json).search_artist(brief.artist, limit=MAX_CATALOG_RESULTS)
@@ -190,8 +285,13 @@ def _fits(brief, track, as_of):
             type(track.duration_seconds) not in (int, float) or not isfinite(track.duration_seconds)
             or not MIN_TRACK_SECONDS <= track.duration_seconds <= MAX_TRACK_SECONDS):
         return False
-    if brief.title and normalized(brief.title) != normalized(track.title):
-        return False
+    if brief.title:
+        title = normalized(brief.title)
+        aliases = {normalized(track.title)}
+        if track.version:
+            aliases.add(normalized(f"{track.title} {track.version}"))
+        if title not in aliases:
+            return False
     if brief.artist and normalized(brief.artist) not in track.credits | {normalized(", ".join(track.artists))}:
         return False
     if not opening_genre_matches(brief.genres, track.genres):
@@ -199,10 +299,14 @@ def _fits(brief, track, as_of):
     release = track.released_on
     if release is not None and (type(release) is not date or release > as_of.date()):
         return False
-    if brief.start_year is not None and (release is None or release.year < brief.start_year):
-        return False
-    if brief.end_year is not None and (release is None or release.year > brief.end_year):
-        return False
+    if brief.start_year is not None or brief.end_year is not None:
+        fact = _verified_release(track)
+        if not fact:
+            return False
+        year = fact.first_released_on.year
+        if ((brief.start_year is not None and year < brief.start_year)
+                or (brief.end_year is not None and year > brief.end_year)):
+            return False
     return True
 
 
@@ -244,11 +348,12 @@ def _shortlist(brief, tracks, as_of, limit):
         if brief.genres:
             reasons.append("genre evidence matches request")
         if brief.start_year is not None or brief.end_year is not None:
-            reasons.append("release year matches request")
+            reasons.append("verified recording first release matches requested years")
         if popularity >= 0:
             reasons.append("recent popularity evidence")
         choices.append(OpeningLead(track.title, track.artists, track.version, track.ref,
-                                   track.genres, track.released_on, track.source_url, tuple(reasons)))
+                                   track.genres, track.released_on, track.source_url, tuple(reasons),
+                                   track.duration_seconds, _verified_release(track)))
         if len(choices) == limit:
             break
     return tuple(choices)
@@ -258,8 +363,8 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
                       eligible: Callable[[Recording], bool] | None = None):
     """Return ranked alternatives for the first track, with playback unverified.
 
-    Cached recordings can satisfy the request without a network lookup. A cold
-    lookup is bounded and transport-free. Eligibility screens matching rows
+    A cached recording with first-release evidence can satisfy an era request.
+    A cold lookup is bounded and transport-free. Eligibility screens matching rows
     from both sources before ranking and deduplication. An empty result means
     the available evidence could not support the supplied brief.
     """
