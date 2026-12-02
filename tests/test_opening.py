@@ -101,6 +101,53 @@ class OpeningRecommendations(unittest.TestCase):
         self.assertEqual([lead.reference for lead in leads], [warm[2].ref, cold[1].ref, cold[2].ref])
         discover.assert_called_once_with(brief, as_of=NOW)
 
+    def test_exact_opening_uses_second_catalog_when_musicbrainz_is_unavailable(self):
+        from hyphy_curator.musicbrainz import MusicBrainzDeferred
+
+        brief = OpeningBrief(artist="Fixture Artist", title="Wanted")
+        requested = replace(record(1, title="Wanted", duration_seconds=198), source="itunes-store")
+        different_title = replace(requested, title="Wanted Tribute")
+        different_artist = replace(requested, artists=("Fixture Artist Tribute",))
+        preview = replace(requested, duration_seconds=30)
+
+        with patch("hyphy_curator.opening._musicbrainz_recordings",
+                   side_effect=MusicBrainzDeferred(60, 503)), patch(
+                "hyphy_curator.opening.ItunesSearch") as apple:
+            apple.return_value.search_artist.return_value = (different_title, different_artist, preview, requested)
+            lead, = recommend_opening(brief, as_of=NOW)
+        self.assertEqual(lead.reference, requested.ref)
+        self.assertEqual(lead.duration_seconds, 198)
+        self.assertIsNone(lead.native_reference)
+        apple.return_value.search_artist.assert_called_once_with("Fixture Artist", limit=30)
+
+    def test_exact_opening_preserves_provider_outage_when_fallback_has_no_match(self):
+        from hyphy_curator.musicbrainz import MusicBrainzDeferred
+
+        brief = OpeningBrief(artist="Fixture Artist", title="Wanted")
+        error = MusicBrainzDeferred(60, 503)
+        with patch("hyphy_curator.opening._musicbrainz_recordings", side_effect=error), patch(
+                "hyphy_curator.opening.ItunesSearch") as apple:
+            apple.return_value.search_artist.return_value = (record(1, title="Another"),)
+            with self.assertRaises(MusicBrainzDeferred) as raised:
+                recommend_opening(brief, as_of=NOW)
+        self.assertIs(raised.exception, error)
+
+    def test_exact_opening_skips_fallback_for_verified_primary_and_historical_requests(self):
+        from hyphy_curator.musicbrainz import MusicBrainzDeferred
+
+        brief = OpeningBrief(artist="Fixture Artist", title="Wanted")
+        primary = dated(record(1, title="Wanted"))
+        with patch("hyphy_curator.opening._musicbrainz_recordings", return_value=(primary,)), patch(
+                "hyphy_curator.opening.ItunesSearch") as apple:
+            lead, = recommend_opening(brief, as_of=NOW)
+            self.assertEqual(lead.reference, primary.ref)
+            apple.assert_not_called()
+        with patch("hyphy_curator.opening._discover_historical",
+                   side_effect=MusicBrainzDeferred(60, 503)), patch("hyphy_curator.opening.ItunesSearch") as apple:
+            with self.assertRaises(MusicBrainzDeferred):
+                recommend_opening(replace(brief, start_year=1990, end_year=1999), as_of=NOW)
+            apple.assert_not_called()
+
     def test_native_year_cannot_block_historical_discovery_or_supply_era_proof(self):
         brief = OpeningBrief(genres=("Dance",), start_year=1990, end_year=1999)
         mislabeled = record(1, title="Tropical Soundclash", artists=("DJ Gregory",), year=1998)
