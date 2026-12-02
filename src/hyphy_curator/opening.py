@@ -537,11 +537,33 @@ def _without_disputed_editions(rows, disputed):
             yield row
 
 
+def _apple_named_opening(brief, as_of):
+    try:
+        rows = ItunesSearch(fetch=_bounded_json).search_artist(brief.artist, limit=MAX_CATALOG_RESULTS)
+    except (OSError, KeyError, TypeError, ValueError):
+        return ()
+    return _matching_evidence(brief, rows, as_of, None)
+
+
+def _discover_named_opening(brief, as_of):
+    try:
+        rows = _musicbrainz_recordings(brief)
+    except (OSError, KeyError, TypeError, ValueError):
+        if brief.artist:
+            fallback = _apple_named_opening(brief, as_of)
+            if fallback:
+                return fallback
+        raise
+    if brief.artist and not any(_fits(brief, row, as_of) for row in rows):
+        return _apple_named_opening(brief, as_of)
+    return rows
+
+
 def _discover(brief, *, as_of):
     if _historical(brief):
         return _discover_historical(brief, ())
     if brief.title:
-        return _musicbrainz_recordings(brief)
+        return _discover_named_opening(brief, as_of)
     if brief.artist:
         return ItunesSearch(fetch=_bounded_json).search_artist(brief.artist, limit=MAX_CATALOG_RESULTS)
     if brief.genres:
