@@ -278,7 +278,7 @@ class OpeningRecommendations(unittest.TestCase):
                  title="Invalid month", **{"first-release-date": "1996-13"}),
         ]})
         pacer = Mock()
-        pacer.fetch.side_effect = lambda request, url: request(url)
+        pacer.fetch.side_effect = lambda request, url, **_: request(url)
         brief = OpeningBrief(genres=("Dance",), start_year=1990, end_year=1999)
 
         source = lambda request, **_: _musicbrainz_recordings(request, fetch=fetch, pacer=pacer)
@@ -311,7 +311,7 @@ class OpeningRecommendations(unittest.TestCase):
             source,
         ]})
         pacer = Mock()
-        pacer.fetch.side_effect = lambda request, url: request(url)
+        pacer.fetch.side_effect = lambda request, url, **_: request(url)
         brief = OpeningBrief(title="Some Recording (Original Mix)", start_year=1990, end_year=1999)
 
         lead, = recommend_opening(brief, discover=lambda request, **_: _musicbrainz_recordings(
@@ -324,7 +324,7 @@ class OpeningRecommendations(unittest.TestCase):
     def test_cold_artist_query_preserves_quotes_inside_the_catalog_field(self):
         fetch = Mock(return_value={"recordings": []})
         pacer = Mock()
-        pacer.fetch.side_effect = lambda request, url: request(url)
+        pacer.fetch.side_effect = lambda request, url, **_: request(url)
         brief = OpeningBrief(artist='DJ "Example"', title="Cold candidate")
 
         self.assertEqual(_musicbrainz_recordings(brief, fetch=fetch, pacer=pacer), ())
