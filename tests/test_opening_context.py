@@ -19,6 +19,12 @@ OBSERVED = datetime(2026, 12, 2, tzinfo=timezone.utc)
 WORK = "2fdd5d54-b316-3ffc-b39a-f005f347ba7d"
 MATCHES = "dbf441c6-5fd4-495d-b6c1-9a22305ea3f1", "15e5d970-6097-4f1e-8c9f-72da4cf3a278"
 LONG_EDIT = "3174946f-d18b-4d65-9646-1e19ae4e3f72"
+ABSTENTIONS = ("d7f3e0c6-921a-489c-947b-f927aa2c2bff", "9a2b955f-cf1e-43ce-80fc-f46f290e3a93")
+OUTSIDE_WINDOW = "a30c6687-24eb-4997-8815-b4c70c689a86"
+CATALOG_LENGTHS = {
+    MATCHES[0]: 242_973, ABSTENTIONS[0]: 242_040, ABSTENTIONS[1]: 243_000,
+    OUTSIDE_WINDOW: 241_000, MATCHES[1]: 242_906,
+}
 
 
 def candidates():
@@ -33,10 +39,14 @@ def candidates():
 
 
 class MusicBrainzFixture:
-    def __init__(self, track, *, conflict=None, truncated=False):
+    def __init__(self, track, *, lengths=CATALOG_LENGTHS, links=None, truncated=False, failed=None,
+                 invalid=None):
         self.track = track
-        self.conflict = conflict
+        self.lengths = lengths
+        self.links = {identifier: (WORK,) for identifier in MATCHES} if links is None else links
         self.truncated = truncated
+        self.failed = failed
+        self.invalid = invalid
         self.paths = []
 
     def __call__(self, url):
@@ -45,21 +55,28 @@ class MusicBrainzFixture:
         if request.path == "/ws/2/recording":
             self.query = parse_qs(request.query)["query"][0]
             rows = [
-                {"id": recording_id, "title": self.track.title, "length": milliseconds,
+                {"id": recording_id, "title": self._title(recording_id), "length": milliseconds,
                  "artist-credit": [{"name": self.track.artists[0]}]}
-                for recording_id, milliseconds in zip((*MATCHES, LONG_EDIT), (243_000, 243_070, 310_000))
+                for recording_id, milliseconds in self.lengths.items()
             ]
             return {"count": 31 if self.truncated else len(rows), "recordings": rows}
         recording_id = request.path.removeprefix("/ws/2/recording/")
-        if recording_id in MATCHES:
-            work = self.conflict if recording_id == MATCHES[1] and self.conflict else WORK
-            return {"id": recording_id, "relations": [
-                {"type": "performance", "target-type": "work", "work": {"id": work}},
+        if recording_id == self.failed:
+            raise OSError("Transient MusicBrainz failure")
+        if recording_id in self.lengths:
+            returned_length = 310_000 if recording_id == self.invalid else self.lengths[recording_id]
+            return {"id": recording_id, "title": self._title(recording_id), "length": returned_length,
+                    "video": False, "disambiguation": "", "relations": [
+                {"type": "performance", "target-type": "work", "work": {"id": work}}
+                for work in self.links.get(recording_id, ())
             ]}
         if request.path == f"/ws/2/work/{WORK}":
             return {"id": WORK, "tags": [{"name": "christmas music", "count": 1},
                                         {"name": "disco", "count": 2}]}
         raise AssertionError(f"Unexpected MusicBrainz lookup {request.path}")
+
+    def _title(self, identifier):
+        return self.track.title.replace("'", "’") if identifier in MATCHES else self.track.title
 
 
 class ImmediatePacer:
@@ -87,13 +104,14 @@ class OpeningContextTests(unittest.TestCase):
             self.assertEqual(proof.recording_ids, MATCHES)
             self.assertEqual(proof.tags, {"christmas music"})
             self.assertIn("dur:[241400 TO 245400]", browser.query)
+            self.assertNotIn(f"/ws/2/recording/{OUTSIDE_WINDOW}", browser.paths)
             leads = recommend_opening(brief, evidence=(tagged, companion), limit=2, discover=None, as_of=OBSERVED)
             self.assertEqual([lead.reference for lead in leads], [companion.ref, tagged.ref])
             # A separate edit or a different provider has its own independent evidence.
             edit = replace(tagged, duration_seconds=310)
             self.assertIsNone(contexts.get(_context_key(edit)))
             self.assertIsNone(contexts.get(_context_key(replace(tagged, source="beatport"))))
-            self.assertEqual(len(browser.paths), 4)
+            self.assertEqual(len(browser.paths), 6)
             self.assertEqual(jobs, [])
 
             for explicit in (OpeningBrief(title=tagged.title), OpeningBrief(artist="Boney M."),
@@ -104,16 +122,45 @@ class OpeningContextTests(unittest.TestCase):
                 self.assertEqual(chosen.reference, tagged.ref)
             only, = recommend_opening(brief, evidence=(tagged,), limit=1, discover=None, as_of=OBSERVED)
             self.assertEqual(only.reference, tagged.ref)
-            self.assertEqual(len(browser.paths), 4)
+            self.assertEqual(len(browser.paths), 6)
 
     def test_conflicting_works_and_incomplete_recording_search_do_not_confer_tags(self):
         tagged, _ = candidates()
-        unsafe = MusicBrainzFixture(tagged, conflict="3174946f-d18b-4d65-9646-1e19ae4e3f72")
-        self.assertIsNone(_lookup_opening_context(tagged, unsafe))
-        self.assertFalse(any("/work/" in path for path in unsafe.paths))
+        another_work = "55555555-5555-5555-5555-555555555555"
+        for links in ({MATCHES[0]: (WORK,), MATCHES[1]: (another_work,)},
+                      {MATCHES[0]: (WORK, another_work), MATCHES[1]: (WORK,)},
+                      {MATCHES[0]: (WORK,), ABSTENTIONS[0]: ("unparseable",), MATCHES[1]: (WORK,)}):
+            with self.subTest(links=links):
+                unsafe = MusicBrainzFixture(tagged, links=links)
+                self.assertIsNone(_lookup_opening_context(tagged, unsafe))
+                self.assertFalse(any("/work/" in path for path in unsafe.paths))
         incomplete = MusicBrainzFixture(tagged, truncated=True)
         self.assertIsNone(_lookup_opening_context(tagged, incomplete))
         self.assertEqual(incomplete.paths, ["/ws/2/recording"])
+
+    def test_duplicates_require_two_links_and_never_ignore_unavailable_details(self):
+        tagged, _ = candidates()
+        no_agreement = MusicBrainzFixture(tagged, links={MATCHES[0]: (WORK,)})
+        self.assertIsNone(_lookup_opening_context(tagged, no_agreement))
+        invalid = MusicBrainzFixture(tagged, invalid=ABSTENTIONS[0])
+        self.assertIsNone(_lookup_opening_context(tagged, invalid))
+        unavailable = MusicBrainzFixture(tagged, failed=ABSTENTIONS[0])
+        with self.assertRaises(OSError):
+            _lookup_opening_context(tagged, unavailable)
+        for fixture in (no_agreement, invalid, unavailable):
+            self.assertFalse(any("/work/" in path for path in fixture.paths))
+
+        unique = MusicBrainzFixture(tagged, lengths={MATCHES[0]: 242_973, LONG_EDIT: 310_000})
+        proof = _lookup_opening_context(tagged, unique)
+        self.assertEqual(proof.recording_ids, (MATCHES[0],))
+        self.assertNotIn(f"/ws/2/recording/{LONG_EDIT}", unique.paths)
+
+        oversized = MusicBrainzFixture(tagged, lengths={
+            **CATALOG_LENGTHS,
+            **{f"55555555-5555-5555-5555-55555555555{index}": 243_000 for index in range(3)},
+        })
+        self.assertIsNone(_lookup_opening_context(tagged, oversized))
+        self.assertEqual(oversized.paths, ["/ws/2/recording"])
 
     def test_single_background_slot_and_bounded_missing_result(self):
         tagged, companion = candidates()

@@ -25,6 +25,7 @@ MAX_CATALOG_RESULTS = 30
 MAX_HISTORICAL_PAGES = 4
 MAX_EVIDENCE = 128
 MAX_HISTORICAL_HINTS = 6
+MAX_CONTEXT_RECORDINGS = 6
 HISTORICAL_DURATION_TOLERANCE = 2.0
 MIN_TRACK_SECONDS = 45
 MAX_TRACK_SECONDS = 20 * 60
@@ -349,6 +350,31 @@ def _context_key(track):
         return track.ref, identity, round(track.duration_seconds * 1000)
 
 
+def _recording_work_links(recording, identifier, normalized_edition, milliseconds, tolerance):
+    title, annotation = recording.get("title"), recording.get("disambiguation")
+    length, relations = recording.get("length"), recording.get("relations")
+    if (recording.get("id") != identifier or recording.get("video") is not False
+            or not _valid_label(title, 180) or (annotation is not None and not isinstance(annotation, str))
+            or type(length) is not int or abs(length - milliseconds) > tolerance
+            or not isinstance(relations, list)):
+        return None
+    title, edition = _edition(title, annotation)
+    if title is None or normalized(f"{title} {_edition_key(edition)}") != normalized_edition:
+        return None
+    links = set()
+    for relation in relations:
+        if not isinstance(relation, dict) or not isinstance(relation.get("type"), str):
+            return None
+        if relation["type"] != "performance":
+            continue
+        work = relation.get("work")
+        if (relation.get("target-type") != "work" or not isinstance(work, dict)
+                or not MBID.fullmatch(str(work.get("id", "")))):
+            return None
+        links.add(work["id"])
+    return links
+
+
 def _lookup_opening_context(track, get_json):
     title, _ = _edition(track.title, track.version)
     identity = _recording_identity(track)
@@ -367,30 +393,26 @@ def _lookup_opening_context(track, get_json):
     identifiers = tuple(dict.fromkeys(
         row.recording_id for row in _recording_rows(rows)
         if _recording_identity(row) == identity and _duration_known(row)
-        and abs(row.duration_seconds - track.duration_seconds) <= HISTORICAL_DURATION_TOLERANCE
+        and abs(round(row.duration_seconds * 1000) - milliseconds) <= tolerance
     ))
-    if not 1 <= len(identifiers) <= 2:
+    if not 1 <= len(identifiers) <= MAX_CONTEXT_RECORDINGS:
         return None
-    work_ids = set()
+    work_id, affirming = None, []
     for identifier in identifiers:
         recording = get_json(f"{MUSICBRAINZ_RECORDINGS}/{identifier}?inc=work-rels&fmt=json")
-        if recording.get("id") != identifier:
+        links = _recording_work_links(recording, identifier, identity[0], milliseconds, tolerance)
+        if links is None or len(links) > 1:
             return None
-        relations = recording.get("relations")
-        if not isinstance(relations, list):
-            return None
-        work = {
-            relation["work"]["id"] for relation in relations
-            if isinstance(relation, dict) and relation.get("type") == "performance"
-            and relation.get("target-type") == "work" and isinstance(relation.get("work"), dict)
-            and MBID.fullmatch(str(relation["work"].get("id", "")))
-        }
-        if len(work) != 1:
-            return None
-        work_ids.update(work)
-    if len(work_ids) != 1:
+        if links:
+            observed_work, = links
+            if work_id is not None and observed_work != work_id:
+                return None
+            work_id = observed_work
+            affirming.append(identifier)
+    # A verified empty relation list can abstain. Ambiguous recordings still
+    # need two affirmative links, and any conflicting link rules out evidence.
+    if len(affirming) < min(2, len(identifiers)):
         return None
-    work_id, = work_ids
     source = f"https://musicbrainz.org/work/{work_id}"
     work = get_json(f"https://musicbrainz.org/ws/2/work/{work_id}?inc=tags&fmt=json")
     if work.get("id") != work_id:
@@ -401,7 +423,7 @@ def _lookup_opening_context(track, get_json):
     tags = seasonal_tags(tag["name"] for tag in raw_tags if isinstance(tag, dict)
                          and type(tag.get("count")) is int and tag["count"] > 0
                          and isinstance(tag.get("name"), str))
-    return SeasonalContext(source, identifiers, tags) if tags else None
+    return SeasonalContext(source, tuple(affirming), tags) if tags else None
 
 
 _OPENING_CONTEXTS = OpeningContexts(_lookup_opening_context, _bounded_json)
