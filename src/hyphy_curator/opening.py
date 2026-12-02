@@ -38,7 +38,8 @@ MBID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 EDITION_MARKER = re.compile(r"\b(?:mix|remix|edit|version|dub|remaster(?:ed)?|rework|live)\b", re.I)
 EDITION_SUFFIX = re.compile(r"^(?P<title>.+?)\s+(?:\((?P<paren>[^)]+)\)|\[(?P<bracket>[^\]]+)\])$")
 EDITION_YEAR = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])")
-HOUSE_TAGS = ("acid house", "chicago house", "garage house", "funky house", "vocal house")
+HOUSE_TAGS = ("acid house", "chicago house", "garage house", "funky house", "vocal house", "tribal house")
+HOUSE_GENRE_EVIDENCE = frozenset((*GENRE_FAMILIES["house"], "progressive house", *HOUSE_TAGS))
 DANCE_STYLES = (
     "dance", "dance pop", "eurodance", "indie dance", "house", "deep house",
     "tech house", "progressive house", "techno", "trance", "breakbeat", "garage", "uk garage",
@@ -94,6 +95,7 @@ class DatedRecording(Recording):
     release_evidence: ReleaseEvidence | None = None
     native_reference: tuple[str, str] | None = None
     genre_tag_votes: int = 0
+    recording_tag_votes: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -215,8 +217,10 @@ def _recording_rows(rows):
             continue
         raw_tags = row.get("tags")
         tags = _names(raw_tags, 60)
-        tag_votes = sum(tag["count"] for tag in (raw_tags if isinstance(raw_tags, list) else ())
-                        if isinstance(tag, dict) and type(tag.get("count")) is int and 0 < tag["count"] <= 100_000)
+        tag_votes = tuple((genre_label(tag["name"]), tag["count"])
+                          for tag in (raw_tags if isinstance(raw_tags, list) else ())
+                          if isinstance(tag, dict) and _valid_label(tag.get("name"), 60)
+                          and type(tag.get("count")) is int and 0 < tag["count"] <= 100_000)
         raw_date = row.get("first-release-date")
         release = _release_date_lower_bound(raw_date)
         duration = row.get("length")
@@ -230,7 +234,7 @@ def _recording_rows(rows):
             "musicbrainz", identifier, title, artists, link, tags, version=edition,
             released_on=release, duration_seconds=duration / 1000 if type(duration) is int else None,
             genre_evidence="musicbrainz:recording-tag" if tags else None, release_evidence=date_evidence,
-            genre_tag_votes=tag_votes,
+            genre_tag_votes=sum(count for _, count in tag_votes), recording_tag_votes=tag_votes,
         ))
     return tuple(records)
 
@@ -624,20 +628,30 @@ def _historical_variety(ranked):
 
 def _shortlist(brief, tracks, as_of, limit):
     wanted = frozenset(brief.genres)
+    acceptable = frozenset(_genre_options(brief.genres))
+    house_companions = HOUSE_GENRE_EVIDENCE - wanted if HOUSE_GENRE_EVIDENCE & wanted else frozenset()
     contextual = _contextual_genre_brief(brief)
     ranked = []
     for position, track in enumerate(tracks):
-        matching_genres = wanted.intersection(genre_label(value) for value in track.genres)
+        track_genres = {genre_label(value) for value in track.genres}
+        matching_genres = wanted & track_genres
         popularity = _popularity(track, as_of)
         work = _OPENING_CONTEXTS.get(_context_key(track)) if contextual else None
         rank = (-bool(matching_genres), work is not None, -popularity, track.duration_seconds is None,
                 not valid_bpm(track.bpm), position)
         if _historical(brief):
+            # Unrelated tags must not make a weak genre match look popular.
+            votes = getattr(track, "genre_tag_votes", 0) if not wanted else sum(
+                count for tag, count in getattr(track, "recording_tag_votes", ())
+                if tag in acceptable
+            )
             rank = (
                 getattr(track, "native_reference", None) is None,
+                -bool(matching_genres),
+                -bool(matching_genres and track_genres & house_companions),
                 bool(_edition_key(track.version)),
                 -popularity,
-                -getattr(track, "genre_tag_votes", 0),
+                -votes,
                 *rank,
             )
         ranked.append((rank, track, popularity))

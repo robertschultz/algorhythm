@@ -63,6 +63,19 @@ class OpeningRecommendations(unittest.TestCase):
                             for lead in leads))
         discover.assert_not_called()
 
+    def test_historical_subgenre_prioritizes_corroboration_over_unrelated_tag_votes(self):
+        brief = OpeningBrief(genres=("Tribal House",), start_year=1990, end_year=1999)
+        weak = replace(dated(record(1, genres=("Tribal House", "Trance", "Chillout"))),
+                       genre_tag_votes=203, recording_tag_votes=(("tribal house", 1), ("trance", 200)))
+        corroborated = replace(dated(record(2, genres=("Tribal House", "House"), version="Club Mix")),
+                               genre_tag_votes=2, recording_tag_votes=(("tribal house", 1), ("house", 1)))
+        fits = replace(dated(record(3, genres=("Tribal House",))),
+                       genre_tag_votes=2, recording_tag_votes=(("tribal house", 2),))
+        unsupported = dated(record(4, genres=("House",)))
+        leads = recommend_opening(brief, evidence=(weak, corroborated, fits, unsupported),
+                                  discover=None, as_of=NOW)
+        self.assertEqual([lead.reference for lead in leads], [corroborated.ref, fits.ref, weak.ref])
+
     def test_candidate_refill_filters_misattributed_artists_and_collapses_provider_duplicates(self):
         brief = OpeningBrief(artist="Fixture Artist", title="Wanted")
         initial = record(1, title="Wanted", version="Extended Mix", duration_seconds=330)
