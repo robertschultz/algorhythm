@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
+from threading import Condition, Event
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -7,7 +9,8 @@ from urllib.parse import parse_qs, urlsplit
 from hyphy_curator.catalog import Recording
 from hyphy_curator.musicbrainz import MusicBrainzDeferred, MusicBrainzPacer
 from hyphy_curator.opening import (
-    OpeningBrief, _context_key, _lookup_opening_context, recommend_opening,
+    OpeningBrief, _HistoricalCatalog, _context_key, _lookup_opening_context,
+    _musicbrainz_recordings, recommend_opening,
 )
 from hyphy_curator.opening_context import OpeningContexts
 
@@ -144,6 +147,86 @@ class OpeningContextTests(unittest.TestCase):
         time[0] += 3.1
         pacer.fetch(requests.append, "background", background=True)
         self.assertEqual(requests, ["foreground", "foreground again", "background"])
+
+    def test_cold_named_and_historical_openings_wait_for_active_background_and_cooldown(self):
+        for brief in (OpeningBrief(title="One Disco Recording"),
+                      OpeningBrief(genres=("Disco",), start_year=1978, end_year=1978)):
+            with self.subTest(brief=brief):
+                self._assert_opening_gets_foreground_slot(brief)
+
+    def _assert_opening_gets_foreground_slot(self, brief):
+        pacer = MusicBrainzPacer()
+        started, release, active_wait, cooldown_wait = (Event() for _ in range(4))
+        requests = []
+
+        class ObservedGate(Condition):
+            def wait(self, timeout=None):
+                (active_wait if pacer._active else cooldown_wait).set()
+                return super().wait(timeout)
+
+        pacer._gate = ObservedGate()
+
+        def background(url):
+            requests.append(url)
+            started.set()
+            self.assertTrue(release.wait(5))
+
+        def search(url):
+            requests.append(url)
+            return {"recordings": [{
+                "id": MATCHES[0], "title": "One Disco Recording", "length": 243_000,
+                "artist-credit": [{"name": "Fixture Artist"}], "first-release-date": "1978",
+                "tags": [{"name": "Disco", "count": 1}],
+            }]}
+
+        def provider(direction, **options):
+            return _musicbrainz_recordings(direction, fetch=search, pacer=pacer, **options)
+
+        with (ThreadPoolExecutor(max_workers=2) as pool,
+              patch("hyphy_curator.opening._musicbrainz_recordings", side_effect=provider),
+              patch("hyphy_curator.opening._HISTORICAL_CATALOG", _HistoricalCatalog())):
+            enrichment = pool.submit(pacer.fetch, background, "background", background=True)
+            try:
+                self.assertTrue(started.wait(2))
+                opener = pool.submit(recommend_opening, brief, limit=1, as_of=OBSERVED)
+                self.assertTrue(active_wait.wait(2))
+                self.assertEqual(recommend_opening(brief, discover=None, as_of=OBSERVED), ())
+                self.assertEqual(requests, ["background"])
+                release.set()
+                self.assertTrue(cooldown_wait.wait(2))
+                with self.assertRaises(MusicBrainzDeferred):
+                    pacer.fetch(self.fail, "Unexpected second background lookup", background=True)
+                self.assertEqual(requests, ["background"])
+                lead, = opener.result(timeout=3)
+                self.assertEqual(lead.reference, ("musicbrainz", MATCHES[0]))
+                self.assertEqual(len(requests), 2)
+            finally:
+                release.set()
+            enrichment.result(timeout=2)
+
+    def test_exhausted_background_wait_remains_distinct_from_catalog_no_match(self):
+        pacer = MusicBrainzPacer()
+        started, release = Event(), Event()
+
+        def background(_):
+            started.set()
+            self.assertTrue(release.wait(4))
+
+        def provider(brief, *, as_of):
+            return _musicbrainz_recordings(brief, fetch=self.fail, pacer=pacer)
+
+        with (ThreadPoolExecutor(max_workers=1) as pool,
+              patch("hyphy_curator.opening.OPENING_CONTEXT_WAIT_SECONDS", .02)):
+            enrichment = pool.submit(pacer.fetch, background, "background", background=True)
+            try:
+                self.assertTrue(started.wait(2))
+                with self.assertRaises(MusicBrainzDeferred) as deferred:
+                    recommend_opening(OpeningBrief(title="One Disco Recording"),
+                                      discover=provider, as_of=OBSERVED)
+                self.assertTrue(deferred.exception.background_conflict)
+            finally:
+                release.set()
+            enrichment.result(timeout=2)
 
 
 if __name__ == "__main__":

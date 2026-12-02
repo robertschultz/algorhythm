@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 from hyphy_curator.catalog import CatalogSearchResult, Recording, normalized
 from hyphy_curator.curation import GENRE_FAMILIES, genre_label, mixed_cut, valid_bpm
-from hyphy_curator.musicbrainz import PROCESS_PACER
+from hyphy_curator.musicbrainz import MusicBrainzDeferred, PROCESS_PACER
 from hyphy_curator.opening_context import OpeningContexts, SeasonalContext, seasonal_tags
 from hyphy_curator.sources import AppleMostPlayed, ItunesSearch, ListenBrainzGenres, credits
 
@@ -29,6 +29,7 @@ HISTORICAL_DURATION_TOLERANCE = 2.0
 MIN_TRACK_SECONDS = 45
 MAX_TRACK_SECONDS = 20 * 60
 CATALOG_TIMEOUT_SECONDS = 2.5
+OPENING_CONTEXT_WAIT_SECONDS = 4
 HISTORICAL_CACHE_SIZE = 24
 HISTORICAL_CACHE_SECONDS = 6 * 60 * 60
 MUSICBRAINZ_RECORDINGS = "https://musicbrainz.org/ws/2/recording"
@@ -193,7 +194,7 @@ def _musicbrainz_recordings(brief, *, hints=(), offset=0, fetch=_bounded_json, p
     if offset:
         parameters["offset"] = offset
     url = MUSICBRAINZ_RECORDINGS + "?" + urlencode(parameters)
-    document = pacer.fetch(fetch, url)
+    document = pacer.fetch(fetch, url, wait_for_background=OPENING_CONTEXT_WAIT_SECONDS)
     return _recording_rows(document.get("recordings") if isinstance(document, dict) else None)
 
 
@@ -681,6 +682,10 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
             discovered = discovered.recordings
         cap = MAX_CATALOG_RESULTS * (historical_pages if discover is not _discover else 1)
         fresh = tuple(islice(discovered, cap))
+    except MusicBrainzDeferred as error:
+        if not ranked and (error.background_conflict or error.http_status):
+            raise
+        fresh = ()
     except (OSError, KeyError, TypeError, ValueError):
         fresh = ()
     matches = [*cached, *_matching_evidence(brief, fresh, as_of, eligible)]
@@ -695,6 +700,10 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
                 rows = _HISTORICAL_CATALOG.search(
                     brief, lambda direction: _musicbrainz_recordings(direction, offset=offset), offset=offset,
                 )
+            except MusicBrainzDeferred as error:
+                if not ranked and (error.background_conflict or error.http_status):
+                    raise
+                break
             except (OSError, KeyError, TypeError, ValueError):
                 break
             public = _without_disputed_editions(rows, disputed)
