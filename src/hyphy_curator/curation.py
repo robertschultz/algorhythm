@@ -134,7 +134,9 @@ def rotation_credits(track):
 
 
 def mixed_cut(track):
-    return any(re.search(r"\b(?:mixed|mixcut|continuous mix)\s*[)\]]?\s*$", value, re.I)
+    label = r"\b(?:mixed|mixcut|continuous mix|dj[\s-]+mix)\s*[)\]]?\s*$"
+    part_of_mix = r"\bpart of\b.*\b(?:dj[\s-]+mix|continuous mix)\b"
+    return any(re.search(label, value, re.I) or re.search(part_of_mix, value, re.I)
                for value in (track.title, track.version or ""))
 
 
