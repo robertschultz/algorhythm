@@ -21,6 +21,7 @@ from hyphy_curator.sources import AppleMostPlayed, ItunesSearch, ListenBrainzGen
 
 MAX_LEADS = 3
 MAX_CATALOG_RESULTS = 30
+MAX_HISTORICAL_PAGES = 4
 MAX_EVIDENCE = 128
 MAX_HISTORICAL_HINTS = 6
 HISTORICAL_DURATION_TOLERANCE = 2.0
@@ -184,10 +185,13 @@ def _musicbrainz_query(brief, hints):
     return "((" + " OR ".join(exact) + ") OR (" + broad + "))"
 
 
-def _musicbrainz_recordings(brief, *, hints=(), fetch=_bounded_json, pacer=PROCESS_PACER):
-    url = MUSICBRAINZ_RECORDINGS + "?" + urlencode({
+def _musicbrainz_recordings(brief, *, hints=(), offset=0, fetch=_bounded_json, pacer=PROCESS_PACER):
+    parameters = {
         "query": _musicbrainz_query(brief, hints), "fmt": "json", "limit": MAX_CATALOG_RESULTS,
-    })
+    }
+    if offset:
+        parameters["offset"] = offset
+    url = MUSICBRAINZ_RECORDINGS + "?" + urlencode(parameters)
     document = pacer.fetch(fetch, url)
     rows = document.get("recordings") if isinstance(document, dict) else None
     if not isinstance(rows, list):
@@ -282,8 +286,8 @@ class _HistoricalCatalog:
         self.pages = OrderedDict()
         self.lock = Lock()
 
-    def search(self, brief, lookup, *, hints=()):
-        key = brief, hints
+    def search(self, brief, lookup, *, hints=(), offset=0):
+        key = brief, hints, offset
         with self.lock:
             existing = self.pages.get(key)
             if existing and self.clock() - existing[0] < HISTORICAL_CACHE_SECONDS:
@@ -365,7 +369,7 @@ def _date_in_brief(brief, year):
             and (brief.end_year is None or year <= brief.end_year))
 
 
-def _discover_historical(brief, evidence):
+def _discover_historical(brief, evidence, *, disputed=None):
     hints = _native_hints(brief, evidence)
     queries = tuple(dict.fromkeys(
         (_edition(track.title, track.version)[0], credits(track.artists[0])[0], round(track.duration_seconds * 1000))
@@ -378,13 +382,15 @@ def _discover_historical(brief, evidence):
     for row in rows:
         identities.setdefault(_recording_identity(row), []).append(row)
     ambiguous = set()
-    for editions in identities.values():
+    for identity, editions in identities.items():
+        outside = [row.duration_seconds for row in editions
+                   if not _date_in_brief(brief, row.released_on.year) and _duration_known(row)]
+        if disputed is not None and outside:
+            disputed[identity] = outside
         for row in editions:
             if not (_date_in_brief(brief, row.released_on.year) and _duration_known(row)):
                 continue
-            if any(not _date_in_brief(brief, other.released_on.year) and _duration_known(other)
-                   and abs(row.duration_seconds - other.duration_seconds) <= HISTORICAL_DURATION_TOLERANCE
-                   for other in editions):
+            if any(abs(row.duration_seconds - length) <= HISTORICAL_DURATION_TOLERANCE for length in outside):
                 ambiguous.add(row.ref)
     bound = {}
     for track, identity in hints:
@@ -401,6 +407,14 @@ def _discover_historical(brief, evidence):
             popularity_observed_at=track.popularity_observed_at,
         )
     return tuple(bound.get(row.ref, row) for row in rows if row.ref not in ambiguous)
+
+
+def _without_disputed_editions(rows, disputed):
+    for row in rows:
+        lengths = disputed.get(_recording_identity(row), ())
+        if not lengths or (_duration_known(row) and all(
+                abs(row.duration_seconds - length) > HISTORICAL_DURATION_TOLERANCE for length in lengths)):
+            yield row
 
 
 def _discover(brief, *, as_of):
@@ -535,17 +549,20 @@ def _shortlist(brief, tracks, as_of, limit):
     return tuple(choices)
 
 
-def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover, as_of=None,
+def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover, as_of=None, historical_pages=1,
                       eligible: Callable[[Recording], bool] | None = None):
     """Return ranked alternatives for the first track, with playback unverified.
 
     A cached recording with first-release evidence can satisfy an era request.
-    A cold lookup is bounded and transport-free. Eligibility screens matching rows
-    from both sources before ranking and deduplication. An empty result means
-    the available evidence could not support the supplied brief.
+    A cold lookup is bounded and transport-free. Rolling callers can request
+    additional historical pages when earlier recordings have been exhausted.
+    Eligibility screens matching rows before ranking and deduplication.
     """
     if not isinstance(brief, OpeningBrief) or type(limit) is not int or not 1 <= limit <= MAX_LEADS:
         raise ValueError("Supply an opening brief and a limit between one and three.")
+    if (type(historical_pages) is not int or not 1 <= historical_pages <= MAX_HISTORICAL_PAGES
+            or historical_pages != 1 and not _historical(brief)):
+        raise ValueError("Choose up to four pages for a historical request.")
     as_of = datetime.now(timezone.utc) if as_of is None else as_of
     if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
         raise ValueError("Opening evidence needs an aware observation time.")
@@ -554,15 +571,35 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
     ranked = _shortlist(brief, cached, as_of, limit)
     if len(ranked) == limit or discover is None:
         return ranked
+    disputed = {}
     try:
         if discover is _discover and _historical(brief):
-            discovered = _discover_historical(brief, observed)
+            discovered = _discover_historical(brief, observed, disputed=disputed)
         else:
             discovered = discover(brief, as_of=as_of)
         if isinstance(discovered, CatalogSearchResult):
             discovered = discovered.recordings
-        fresh = tuple(islice(discovered, MAX_CATALOG_RESULTS))
+        cap = MAX_CATALOG_RESULTS * (historical_pages if discover is not _discover else 1)
+        fresh = tuple(islice(discovered, cap))
     except (OSError, KeyError, TypeError, ValueError):
-        return ranked
-    matches = _matching_evidence(brief, fresh, as_of, eligible)
-    return _shortlist(brief, (*cached, *matches), as_of, limit)
+        fresh = ()
+    matches = [*cached, *_matching_evidence(brief, fresh, as_of, eligible)]
+    ranked = _shortlist(brief, matches, as_of, limit)
+    if discover is _discover and len(ranked) < limit and historical_pages > 1:
+        # Score provider-native bindings only on the original exact-hint
+        # query. Other pages contribute public release evidence.
+        first_offset = 0 if _native_hints(brief, observed) else MAX_CATALOG_RESULTS
+        for page in range(historical_pages - 1):
+            offset = first_offset + page * MAX_CATALOG_RESULTS
+            try:
+                rows = _HISTORICAL_CATALOG.search(
+                    brief, lambda direction: _musicbrainz_recordings(direction, offset=offset), offset=offset,
+                )
+            except (OSError, KeyError, TypeError, ValueError):
+                break
+            public = _without_disputed_editions(rows, disputed)
+            matches.extend(_matching_evidence(brief, public, as_of, eligible))
+            ranked = _shortlist(brief, matches, as_of, limit)
+            if len(ranked) == limit:
+                break
+    return ranked

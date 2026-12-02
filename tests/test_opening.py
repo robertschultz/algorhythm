@@ -150,6 +150,27 @@ class OpeningRecommendations(unittest.TestCase):
         cache.search(brief, provider)
         self.assertEqual(provider.call_count, 2)
 
+    def test_rolling_historical_search_reads_the_next_page_after_exhausting_the_first(self):
+        brief = OpeningBrief(genres=("Dance",), start_year=1990, end_year=1999)
+        old = tuple(dated(record(number)) for number in range(1, 31))
+        fresh = tuple(dated(record(number)) for number in range(31, 37))
+        used = {song.ref for song in old}
+        eligible = lambda song: song.ref not in used
+        cache = _HistoricalCatalog()
+        def recordings(_brief, *, offset=0, **_kwargs):
+            return {0: old, 30: fresh}.get(offset, ())
+
+        with (patch("hyphy_curator.opening._HISTORICAL_CATALOG", cache),
+              patch("hyphy_curator.opening._musicbrainz_recordings", side_effect=recordings) as provider):
+            self.assertEqual(recommend_opening(brief, as_of=NOW, eligible=eligible), ())
+            leads = recommend_opening(brief, as_of=NOW, eligible=eligible, historical_pages=4)
+            self.assertEqual(len(leads), 3)
+            self.assertTrue({lead.reference for lead in leads} <= {song.ref for song in fresh})
+            self.assertEqual(provider.call_count, 2)
+            self.assertEqual(provider.call_args.kwargs, {"offset": 30})
+            self.assertEqual(recommend_opening(brief, as_of=NOW, eligible=eligible, historical_pages=4), leads)
+            self.assertEqual(provider.call_count, 2)
+
     def test_invalid_bounds(self):
         for years in ((True, None), (2000, 1999), (1890, 1900)):
             with self.subTest(years=years), self.assertRaises(ValueError):
@@ -194,6 +215,23 @@ class OpeningRecommendations(unittest.TestCase):
         with patch("hyphy_curator.opening._HISTORICAL_CATALOG", _HistoricalCatalog()), patch(
                 "hyphy_curator.opening._musicbrainz_recordings", return_value=(older, newer)):
             self.assertEqual(recommend_opening(brief, evidence=(hint,), as_of=NOW), ())
+
+    def test_later_pages_cannot_readmit_an_edition_with_conflicting_release_evidence(self):
+        brief = OpeningBrief(genres=("Dance",), start_year=1990, end_year=1999)
+        hint = replace(record(17, title="Two Recordings", duration_seconds=301), source="beatport")
+        older = dated(record(30, title=hint.title, year=1993, duration_seconds=300))
+        newer = dated(record(31, title=hint.title, year=2002, duration_seconds=302))
+        equivalent = dated(record(32, title=hint.title, year=1993, duration_seconds=301))
+        independent = dated(record(33, title="Unrelated Edition", duration_seconds=301))
+        def recordings(_brief, *, hints=(), offset=0):
+            if hints:
+                return older, newer
+            return (older, equivalent, independent) if offset == 0 else ()
+
+        with (patch("hyphy_curator.opening._HISTORICAL_CATALOG", _HistoricalCatalog()),
+              patch("hyphy_curator.opening._musicbrainz_recordings", side_effect=recordings)):
+            leads = recommend_opening(brief, evidence=(hint,), as_of=NOW, historical_pages=4)
+        self.assertEqual([lead.reference for lead in leads], [independent.ref])
 
     def test_historical_broad_fallback_uses_mainstream_styles_and_rotates_artist_and_work(self):
         brief = OpeningBrief(start_year=1990, end_year=1999)
