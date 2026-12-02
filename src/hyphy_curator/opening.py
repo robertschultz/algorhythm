@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from hyphy_curator.catalog import CatalogSearchResult, Recording, normalized
 from hyphy_curator.curation import GENRE_FAMILIES, genre_label, mixed_cut, valid_bpm
 from hyphy_curator.musicbrainz import PROCESS_PACER
+from hyphy_curator.opening_context import OpeningContexts, SeasonalContext, seasonal_tags
 from hyphy_curator.sources import AppleMostPlayed, ItunesSearch, ListenBrainzGenres, credits
 
 
@@ -193,7 +194,10 @@ def _musicbrainz_recordings(brief, *, hints=(), offset=0, fetch=_bounded_json, p
         parameters["offset"] = offset
     url = MUSICBRAINZ_RECORDINGS + "?" + urlencode(parameters)
     document = pacer.fetch(fetch, url)
-    rows = document.get("recordings") if isinstance(document, dict) else None
+    return _recording_rows(document.get("recordings") if isinstance(document, dict) else None)
+
+
+def _recording_rows(rows):
     if not isinstance(rows, list):
         return ()
     records = []
@@ -334,6 +338,99 @@ def _recording_identity(track):
 def _duration_known(track):
     value = track.duration_seconds
     return type(value) in (int, float) and isfinite(value) and MIN_TRACK_SECONDS <= value <= MAX_TRACK_SECONDS
+
+
+def _context_key(track):
+    if not (_native_reference(track) and _duration_known(track)):
+        return None
+    identity = _recording_identity(track)
+    if identity:
+        return track.ref, identity, round(track.duration_seconds * 1000)
+
+
+def _lookup_opening_context(track, get_json):
+    title, _ = _edition(track.title, track.version)
+    identity = _recording_identity(track)
+    milliseconds = round(track.duration_seconds * 1000)
+    tolerance = round(HISTORICAL_DURATION_TOLERANCE * 1000)
+    artist = credits(track.artists[0])[0]
+    query = (f"recording:{_quoted(title)} AND artistname:{_quoted(artist)} "
+             f"AND dur:[{milliseconds - tolerance} TO {milliseconds + tolerance}]")
+    document = get_json(MUSICBRAINZ_RECORDINGS + "?" + urlencode({
+        "query": query, "limit": MAX_CATALOG_RESULTS, "fmt": "json",
+    }))
+    rows = document.get("recordings")
+    count = document.get("count")
+    if not isinstance(rows, list) or type(count) is not int or count != len(rows) or count > MAX_CATALOG_RESULTS:
+        return None
+    identifiers = tuple(dict.fromkeys(
+        row.recording_id for row in _recording_rows(rows)
+        if _recording_identity(row) == identity and _duration_known(row)
+        and abs(row.duration_seconds - track.duration_seconds) <= HISTORICAL_DURATION_TOLERANCE
+    ))
+    if not 1 <= len(identifiers) <= 2:
+        return None
+    work_ids = set()
+    for identifier in identifiers:
+        recording = get_json(f"{MUSICBRAINZ_RECORDINGS}/{identifier}?inc=work-rels&fmt=json")
+        if recording.get("id") != identifier:
+            return None
+        relations = recording.get("relations")
+        if not isinstance(relations, list):
+            return None
+        work = {
+            relation["work"]["id"] for relation in relations
+            if isinstance(relation, dict) and relation.get("type") == "performance"
+            and relation.get("target-type") == "work" and isinstance(relation.get("work"), dict)
+            and MBID.fullmatch(str(relation["work"].get("id", "")))
+        }
+        if len(work) != 1:
+            return None
+        work_ids.update(work)
+    if len(work_ids) != 1:
+        return None
+    work_id, = work_ids
+    source = f"https://musicbrainz.org/work/{work_id}"
+    work = get_json(f"https://musicbrainz.org/ws/2/work/{work_id}?inc=tags&fmt=json")
+    if work.get("id") != work_id:
+        return None
+    raw_tags = work.get("tags")
+    if not isinstance(raw_tags, list):
+        return None
+    tags = seasonal_tags(tag["name"] for tag in raw_tags if isinstance(tag, dict)
+                         and type(tag.get("count")) is int and tag["count"] > 0
+                         and isinstance(tag.get("name"), str))
+    return SeasonalContext(source, identifiers, tags) if tags else None
+
+
+_OPENING_CONTEXTS = OpeningContexts(_lookup_opening_context, _bounded_json)
+
+
+def observe_opening_context(track: Recording) -> None:
+    """Warm public work context for an exact recording without waiting or controlling playback."""
+    if (not isinstance(track, Recording) or not _valid_label(track.title, 180) or not track.artists
+            or any(not _valid_label(artist, 120) for artist in track.artists)
+            or (track.version is not None and not _valid_label(track.version, 120))
+            or not credits(track.artists[0]) or mixed_cut(track)):
+        return
+    key = _context_key(track)
+    if key is not None:
+        _OPENING_CONTEXTS.observe(key, track)
+
+
+def _contextual_genre_brief(brief):
+    return bool(brief.genres and not (brief.artist or brief.title or _historical(brief)
+                                    or seasonal_tags(brief.genres)))
+
+
+def _observe_opening_lead(brief, matches, ranked, discover):
+    if discover is not _discover or not _contextual_genre_brief(brief):
+        return
+    by_ref = {track.ref: track for track in matches}
+    for lead in ranked:
+        track = by_ref.get(lead.reference)
+        if track is not None:
+            observe_opening_context(track)
 
 
 def _native_hints(brief, evidence):
@@ -504,11 +601,13 @@ def _historical_variety(ranked):
 
 def _shortlist(brief, tracks, as_of, limit):
     wanted = frozenset(brief.genres)
+    contextual = _contextual_genre_brief(brief)
     ranked = []
     for position, track in enumerate(tracks):
         matching_genres = wanted.intersection(genre_label(value) for value in track.genres)
         popularity = _popularity(track, as_of)
-        rank = (-bool(matching_genres), -popularity, track.duration_seconds is None,
+        work = _OPENING_CONTEXTS.get(_context_key(track)) if contextual else None
+        rank = (-bool(matching_genres), work is not None, -popularity, track.duration_seconds is None,
                 not valid_bpm(track.bpm), position)
         if _historical(brief):
             rank = (
@@ -570,6 +669,7 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
     cached = _matching_evidence(brief, observed, as_of, eligible)
     ranked = _shortlist(brief, cached, as_of, limit)
     if len(ranked) == limit or discover is None:
+        _observe_opening_lead(brief, cached, ranked, discover)
         return ranked
     disputed = {}
     try:
@@ -602,4 +702,5 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
             ranked = _shortlist(brief, matches, as_of, limit)
             if len(ranked) == limit:
                 break
+    _observe_opening_lead(brief, matches, ranked, discover)
     return ranked

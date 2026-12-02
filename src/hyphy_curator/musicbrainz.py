@@ -11,6 +11,7 @@ from hyphy_curator._vendor.hyphy_providers.sources import get_json, resolve_arti
 
 MIN_INTERVAL_SECONDS = 1
 DEFAULT_BACKOFF_SECONDS = 60
+BACKGROUND_IDLE_SECONDS = 3
 
 
 class MusicBrainzDeferred(OSError):
@@ -47,10 +48,15 @@ class MusicBrainzPacer:
         self._lock = Lock()
         self._active = False
         self._next = float('-inf')
+        self._last_foreground = float('-inf')
 
-    def fetch(self, operation, url):
+    def fetch(self, operation, url, *, background=False):
         with self._lock:
-            remaining = self._next - self._clock()
+            now = self._clock()
+            if not background:
+                self._last_foreground = now
+            next_fetch = max(self._next, self._last_foreground + BACKGROUND_IDLE_SECONDS) if background else self._next
+            remaining = next_fetch - now
             if self._active or remaining > 0:
                 raise MusicBrainzDeferred(MIN_INTERVAL_SECONDS if self._active else remaining)
             self._active = True
