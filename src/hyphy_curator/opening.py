@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from itertools import islice
 import json
@@ -16,12 +16,14 @@ from urllib.request import Request, urlopen
 from hyphy_curator.catalog import CatalogSearchResult, Recording, normalized
 from hyphy_curator.curation import GENRE_FAMILIES, genre_label, mixed_cut, valid_bpm
 from hyphy_curator.musicbrainz import PROCESS_PACER
-from hyphy_curator.sources import AppleMostPlayed, ItunesSearch, ListenBrainzGenres
+from hyphy_curator.sources import AppleMostPlayed, ItunesSearch, ListenBrainzGenres, credits
 
 
 MAX_LEADS = 3
 MAX_CATALOG_RESULTS = 30
 MAX_EVIDENCE = 128
+MAX_HISTORICAL_HINTS = 6
+HISTORICAL_DURATION_TOLERANCE = 2.0
 MIN_TRACK_SECONDS = 45
 MAX_TRACK_SECONDS = 20 * 60
 CATALOG_TIMEOUT_SECONDS = 2.5
@@ -32,10 +34,18 @@ MBID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 EDITION_MARKER = re.compile(r"\b(?:mix|remix|edit|version|dub|remaster(?:ed)?|rework|live)\b", re.I)
 EDITION_SUFFIX = re.compile(r"^(?P<title>.+?)\s+(?:\((?P<paren>[^)]+)\)|\[(?P<bracket>[^\]]+)\])$")
 EDITION_YEAR = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])")
+HOUSE_TAGS = ("acid house", "chicago house", "garage house", "funky house", "vocal house")
 DANCE_STYLES = (
     "dance", "dance pop", "eurodance", "indie dance", "house", "deep house",
     "tech house", "progressive house", "techno", "trance", "breakbeat", "garage", "uk garage",
+    *HOUSE_TAGS,
 )
+ERA_OPEN_STYLES = (
+    "pop", "rock", "hip hop", "r and b", "rnb", "soul", "dance", "disco",
+    "alternative rock", "indie rock",
+)
+ORIGINAL_EDITIONS = frozenset(("", "original", "original mix"))
+NATIVE_PROVIDERS = frozenset(("beatport", "apple-music"))
 
 
 @dataclass(frozen=True)
@@ -78,6 +88,8 @@ class ReleaseEvidence:
 @dataclass(frozen=True)
 class DatedRecording(Recording):
     release_evidence: ReleaseEvidence | None = None
+    native_reference: tuple[str, str] | None = None
+    genre_tag_votes: int = 0
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,7 @@ class OpeningLead:
     reasons: tuple[str, ...]
     duration_seconds: float | None = None
     release_evidence: ReleaseEvidence | None = None
+    native_reference: tuple[str, str] | None = None
 
 
 def _valid_label(value, maximum):
@@ -104,7 +117,12 @@ def _genre_options(genres):
     options = []
     for genre in genres:
         options.append(genre)
-        options.extend(DANCE_STYLES if genre == "dance" else GENRE_FAMILIES.get(genre, ()))
+        if genre == "dance":
+            options.extend(DANCE_STYLES)
+        else:
+            options.extend(GENRE_FAMILIES.get(genre, ()))
+            if genre == "house":
+                options.extend(HOUSE_TAGS)
     return tuple(dict.fromkeys(options))
 
 
@@ -133,22 +151,42 @@ def _quoted(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _musicbrainz_recordings(brief, *, fetch=_bounded_json, pacer=PROCESS_PACER):
-    # The index queries the earliest release of the recording. A different
-    # edition is still subject to independent verification by the player.
+def _historical(brief):
+    return brief.start_year is not None or brief.end_year is not None
+
+
+def _musicbrainz_query(brief, hints):
     parts = []
     if brief.title:
         parts.append("recording:" + _quoted(brief.title))
     if brief.artist:
         parts.append("artistname:" + _quoted(brief.artist))
-    if brief.genres:
-        parts.append("(" + " OR ".join("tag:" + _quoted(genre) for genre in _genre_options(brief.genres)) + ")")
-    if brief.start_year is not None or brief.end_year is not None:
+    styles = brief.genres
+    if _historical(brief) and not (styles or brief.title or brief.artist):
+        styles = ERA_OPEN_STYLES
+    if styles:
+        parts.append("(" + " OR ".join("tag:" + _quoted(genre) for genre in _genre_options(styles)) + ")")
+    if _historical(brief):
         first = f"{brief.start_year}-01-01" if brief.start_year is not None else "*"
         last = f"{brief.end_year}-12-31" if brief.end_year is not None else "*"
         parts.append(f"firstreleasedate:[{first} TO {last}]")
+    broad = " AND ".join(parts)
+    if not hints:
+        return broad
+    # Exact name/credit hints look outside the date window to expose conflicting
+    # recordings. Only verified matching editions inside the window rank.
+    tolerance_ms = round(HISTORICAL_DURATION_TOLERANCE * 1000)
+    exact = [
+        f"(recording:{_quoted(title)} AND artistname:{_quoted(artist)} "
+        f"AND dur:[{milliseconds - tolerance_ms} TO {milliseconds + tolerance_ms}])^4"
+        for title, artist, milliseconds in hints
+    ]
+    return "((" + " OR ".join(exact) + ") OR (" + broad + "))"
+
+
+def _musicbrainz_recordings(brief, *, hints=(), fetch=_bounded_json, pacer=PROCESS_PACER):
     url = MUSICBRAINZ_RECORDINGS + "?" + urlencode({
-        "query": " AND ".join(parts), "fmt": "json", "limit": MAX_CATALOG_RESULTS,
+        "query": _musicbrainz_query(brief, hints), "fmt": "json", "limit": MAX_CATALOG_RESULTS,
     })
     document = pacer.fetch(fetch, url)
     rows = document.get("recordings") if isinstance(document, dict) else None
@@ -165,7 +203,10 @@ def _musicbrainz_recordings(brief, *, fetch=_bounded_json, pacer=PROCESS_PACER):
         title, edition = _edition(title, row.get("disambiguation"))
         if title is None:
             continue
-        tags = _names(row.get("tags"), 60)
+        raw_tags = row.get("tags")
+        tags = _names(raw_tags, 60)
+        tag_votes = sum(tag["count"] for tag in (raw_tags if isinstance(raw_tags, list) else ())
+                        if isinstance(tag, dict) and type(tag.get("count")) is int and 0 < tag["count"] <= 100_000)
         raw_date = row.get("first-release-date")
         release = _release_date_lower_bound(raw_date)
         duration = row.get("length")
@@ -179,6 +220,7 @@ def _musicbrainz_recordings(brief, *, fetch=_bounded_json, pacer=PROCESS_PACER):
             "musicbrainz", identifier, title, artists, link, tags, version=edition,
             released_on=release, duration_seconds=duration / 1000 if type(duration) is int else None,
             genre_evidence="musicbrainz:recording-tag" if tags else None, release_evidence=date_evidence,
+            genre_tag_votes=tag_votes,
         ))
     return tuple(records)
 
@@ -240,18 +282,19 @@ class _HistoricalCatalog:
         self.pages = OrderedDict()
         self.lock = Lock()
 
-    def search(self, brief, lookup):
+    def search(self, brief, lookup, *, hints=()):
+        key = brief, hints
         with self.lock:
-            existing = self.pages.get(brief)
+            existing = self.pages.get(key)
             if existing and self.clock() - existing[0] < HISTORICAL_CACHE_SECONDS:
-                self.pages.move_to_end(brief)
+                self.pages.move_to_end(key)
                 return existing[1]
-            self.pages.pop(brief, None)
+            self.pages.pop(key, None)
         rows = tuple(row for row in islice(lookup(brief), MAX_CATALOG_RESULTS) if _verified_release(row))
         if rows:
             with self.lock:
-                self.pages[brief] = self.clock(), rows
-                self.pages.move_to_end(brief)
+                self.pages[key] = self.clock(), rows
+                self.pages.move_to_end(key)
                 if len(self.pages) > HISTORICAL_CACHE_SIZE:
                     self.pages.popitem(last=False)
         return rows
@@ -260,9 +303,109 @@ class _HistoricalCatalog:
 _HISTORICAL_CATALOG = _HistoricalCatalog()
 
 
+def _native_reference(track):
+    if (track.source in NATIVE_PROVIDERS and isinstance(track.recording_id, str)
+            and re.fullmatch(r"[1-9][0-9]{0,17}", track.recording_id)):
+        return track.ref
+    return None
+
+
+def _edition_key(edition):
+    value = normalized(edition or "")
+    return "" if value in ORIGINAL_EDITIONS else value
+
+
+def _credits(track):
+    return frozenset(normalized(name) for label in track.artists for name in credits(label))
+
+
+def _recording_identity(track):
+    title, parsed = _edition(track.title, track.version)
+    if not title:
+        return None
+    edition = _edition_key(parsed or track.version)
+    return normalized(f"{title} {edition}"), _credits(track)
+
+
+def _duration_known(track):
+    value = track.duration_seconds
+    return type(value) in (int, float) and isfinite(value) and MIN_TRACK_SECONDS <= value <= MAX_TRACK_SECONDS
+
+
+def _native_hints(brief, evidence):
+    selection = []
+    seen = set()
+    supported_sources = NATIVE_PROVIDERS | {"native-crate"}
+    for track in evidence:
+        if (not isinstance(track, Recording) or track.source not in supported_sources or not _duration_known(track)
+                or mixed_cut(track) or not _valid_label(track.title, 120) or not track.artists
+                or any(not _valid_label(name, 100) for name in track.artists)
+                or (track.version is not None and not _valid_label(track.version, 120))
+                or (brief.artist and normalized(brief.artist) not in _credits(track))
+                or (brief.title and normalized(brief.title) not in (
+                    normalized(track.title), normalized(f"{track.title} {track.version or ''}")))
+                or not opening_genre_matches(brief.genres, track.genres)):
+            continue
+        value = _recording_identity(track)
+        if value:
+            selection.append((track, value))
+    hints = []
+    for track, value in sorted(selection, key=lambda row: _native_reference(row[0]) is None):
+        if value in seen:
+            continue
+        seen.add(value)
+        hints.append((track, value))
+        if len(hints) >= MAX_HISTORICAL_HINTS:
+            break
+    return hints
+
+
+def _date_in_brief(brief, year):
+    return ((brief.start_year is None or year >= brief.start_year)
+            and (brief.end_year is None or year <= brief.end_year))
+
+
+def _discover_historical(brief, evidence):
+    hints = _native_hints(brief, evidence)
+    queries = tuple(dict.fromkeys(
+        (_edition(track.title, track.version)[0], credits(track.artists[0])[0], round(track.duration_seconds * 1000))
+        for track, _ in hints
+    ))
+    rows = _HISTORICAL_CATALOG.search(
+        brief, lambda direction: _musicbrainz_recordings(direction, hints=queries), hints=queries,
+    )
+    identities = {}
+    for row in rows:
+        identities.setdefault(_recording_identity(row), []).append(row)
+    ambiguous = set()
+    for editions in identities.values():
+        for row in editions:
+            if not (_date_in_brief(brief, row.released_on.year) and _duration_known(row)):
+                continue
+            if any(not _date_in_brief(brief, other.released_on.year) and _duration_known(other)
+                   and abs(row.duration_seconds - other.duration_seconds) <= HISTORICAL_DURATION_TOLERANCE
+                   for other in editions):
+                ambiguous.add(row.ref)
+    bound = {}
+    for track, identity in hints:
+        matches = [row for row in identities.get(identity, ()) if _duration_known(row)
+                   and abs(row.duration_seconds - track.duration_seconds) <= HISTORICAL_DURATION_TOLERANCE]
+        if len(matches) != 1 or matches[0].ref in bound:
+            continue
+        row = matches[0]
+        bound[row.ref] = replace(
+            row, native_reference=_native_reference(track),
+            genres=tuple(dict.fromkeys((*row.genres, *track.genres))),
+            bpm=track.bpm, camelot=track.camelot,
+            popularity_percentile=track.popularity_percentile,
+            popularity_observed_at=track.popularity_observed_at,
+        )
+    return tuple(bound.get(row.ref, row) for row in rows if row.ref not in ambiguous)
+
+
 def _discover(brief, *, as_of):
-    if brief.start_year is not None or brief.end_year is not None:
-        return _HISTORICAL_CATALOG.search(brief, _musicbrainz_recordings)
+    if _historical(brief):
+        return _discover_historical(brief, ())
     if brief.title:
         return _musicbrainz_recordings(brief)
     if brief.artist:
@@ -294,18 +437,19 @@ def _fits(brief, track, as_of):
             return False
     if brief.artist and normalized(brief.artist) not in track.credits | {normalized(", ".join(track.artists))}:
         return False
-    if not opening_genre_matches(brief.genres, track.genres):
+    styles = brief.genres
+    if _historical(brief) and not (styles or brief.artist or brief.title):
+        styles = ERA_OPEN_STYLES
+    if not opening_genre_matches(styles, track.genres):
         return False
     release = track.released_on
     if release is not None and (type(release) is not date or release > as_of.date()):
         return False
-    if brief.start_year is not None or brief.end_year is not None:
+    if _historical(brief):
         fact = _verified_release(track)
         if not fact:
             return False
-        year = fact.first_released_on.year
-        if ((brief.start_year is not None and year < brief.start_year)
-                or (brief.end_year is not None and year > brief.end_year)):
+        if not _date_in_brief(brief, fact.first_released_on.year):
             return False
     return True
 
@@ -326,6 +470,24 @@ def _matching_evidence(brief, tracks, as_of, eligible):
                  if _fits(brief, track, as_of) and (eligible is None or eligible(track)))
 
 
+def _historical_variety(ranked):
+    distinct, same_artist = [], []
+    works, artists = set(), set()
+    for row in ranked:
+        track = row[1]
+        names = _credits(track)
+        work = normalized(track.title), names
+        if work in works:
+            continue
+        works.add(work)
+        if artists.intersection(names):
+            same_artist.append(row)
+        else:
+            artists.update(names)
+            distinct.append(row)
+    return distinct + same_artist
+
+
 def _shortlist(brief, tracks, as_of, limit):
     wanted = frozenset(brief.genres)
     ranked = []
@@ -334,10 +496,21 @@ def _shortlist(brief, tracks, as_of, limit):
         popularity = _popularity(track, as_of)
         rank = (-bool(matching_genres), -popularity, track.duration_seconds is None,
                 not valid_bpm(track.bpm), position)
+        if _historical(brief):
+            rank = (
+                getattr(track, "native_reference", None) is None,
+                bool(_edition_key(track.version)),
+                -popularity,
+                -getattr(track, "genre_tag_votes", 0),
+                *rank,
+            )
         ranked.append((rank, track, popularity))
+    ranked.sort(key=lambda row: row[0])
+    if _historical(brief) and not (brief.artist or brief.title):
+        ranked = _historical_variety(ranked)
     choices = []
     seen = set()
-    for _, track, popularity in sorted(ranked, key=lambda row: row[0]):
+    for _, track, popularity in ranked:
         identity = normalized(track.title), track.credits, normalized(track.version or "")
         if identity in seen:
             continue
@@ -347,13 +520,16 @@ def _shortlist(brief, tracks, as_of, limit):
             reasons.append("matches requested artist")
         if brief.genres:
             reasons.append("genre evidence matches request")
-        if brief.start_year is not None or brief.end_year is not None:
+        if _historical(brief):
             reasons.append("verified recording first release matches requested years")
+        native_reference = getattr(track, "native_reference", None)
+        if native_reference:
+            reasons.append("matched exact native catalog edition and duration")
         if popularity >= 0:
             reasons.append("recent popularity evidence")
         choices.append(OpeningLead(track.title, track.artists, track.version, track.ref,
                                    track.genres, track.released_on, track.source_url, tuple(reasons),
-                                   track.duration_seconds, _verified_release(track)))
+                                   track.duration_seconds, _verified_release(track), native_reference))
         if len(choices) == limit:
             break
     return tuple(choices)
@@ -373,12 +549,16 @@ def recommend_opening(brief, *, evidence=(), limit=MAX_LEADS, discover=_discover
     as_of = datetime.now(timezone.utc) if as_of is None else as_of
     if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
         raise ValueError("Opening evidence needs an aware observation time.")
-    cached = _matching_evidence(brief, islice(evidence, MAX_EVIDENCE), as_of, eligible)
+    observed = tuple(islice(evidence, MAX_EVIDENCE))
+    cached = _matching_evidence(brief, observed, as_of, eligible)
     ranked = _shortlist(brief, cached, as_of, limit)
     if len(ranked) == limit or discover is None:
         return ranked
     try:
-        discovered = discover(brief, as_of=as_of)
+        if discover is _discover and _historical(brief):
+            discovered = _discover_historical(brief, observed)
+        else:
+            discovered = discover(brief, as_of=as_of)
         if isinstance(discovered, CatalogSearchResult):
             discovered = discovered.recordings
         fresh = tuple(islice(discovered, MAX_CATALOG_RESULTS))
