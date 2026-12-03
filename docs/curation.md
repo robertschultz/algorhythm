@@ -29,7 +29,7 @@ Use `--contributor-evidence credits.json` to give Curator exact producer and rem
 
 Supply explicit credits observed for that edition. V1 accepts Beatport track and profile links with matching IDs, and roles `remixer` from `remixers` or `producer` from `producers`. Curator reads the local file without fetching source pages. It ignores incomplete or mismatched credits and counts repeated copies of the same credit once.
 
-Curator lightly discounts candidates with a known producer or remixer who already appears in the set. These credits stay separate from the performing artists used for explicit requests. For a rolling checkpoint, supply the evidence file again when resuming so Curator can apply it to the full saved prefix.
+Curator lightly discounts candidates when a known contributor has already appeared in the same role in the set. Producer and remixer credits are tracked separately from each other and from the performing artists used for explicit requests. For a rolling checkpoint, supply the evidence file again when resuming so Curator can apply it to the full saved prefix.
 
 ## Rolling queue
 
