@@ -1,7 +1,7 @@
 """Deterministic baseline for track selection and ordered set proposals."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from math import isfinite, log1p
 import re
@@ -9,7 +9,7 @@ from statistics import median
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Chart, Recording, normalized
 from hyphy_curator._vendor.hyphy_providers.sources import credits as split_catalog_credits
-from hyphy_curator.contributor_evidence import ContributorEvidence
+from hyphy_curator.contributor_evidence import ContributorEvidence, has_contributor_diversity, shared_contributors
 from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, TransitionRef
 
 
@@ -65,6 +65,10 @@ ARTIST_SHARE_WEIGHT = 20
 ARTIST_SHARE_MAX_PENALTY = 6
 CONTRIBUTOR_APPEARANCE_PENALTY = .35
 CONTRIBUTOR_MAX_PENALTY = 1.5
+CONTRIBUTOR_COMPARABLE_SCORE_GAP = .75
+CONTRIBUTOR_TEMPO_GAP_ALLOWANCE = 1.0
+CONTRIBUTOR_EDGE_REPEAT = "sourced producer or remixer repeats from the previous recording"
+CONTRIBUTOR_EDGE_DIVERSE = "different sourced contributor on a comparably fitting handoff"
 
 
 @dataclass(frozen=True)
@@ -130,6 +134,26 @@ def harmonic_fit(outgoing, incoming):
     if left[1] == right[1] and (left[0] - right[0]) % 12 in (1, 11):
         return "adjacent-key"
     return "outside-basic-neighbors"
+
+
+def _comparable_contributor_mix(outgoing, incumbent, alternative):
+    current = tempo_fit(outgoing.bpm, incumbent.recording.bpm)
+    candidate = tempo_fit(outgoing.bpm, alternative.recording.bpm)
+    if (alternative.proposed_lead_seconds < incumbent.proposed_lead_seconds
+            or not current or not candidate or current[2] != candidate[2]
+            or candidate[1] > current[1] + CONTRIBUTOR_TEMPO_GAP_ALLOWANCE):
+        return False
+    harmonic_rank = {None:0, "outside-basic-neighbors":0, "relative-key":1, "adjacent-key":1, "same-key":2}
+    current_key = harmonic_fit(outgoing.camelot, incumbent.recording.camelot)
+    candidate_key = harmonic_fit(outgoing.camelot, alternative.recording.camelot)
+    if (current_key is not None and candidate_key is None) or harmonic_rank[candidate_key] < harmonic_rank[current_key]:
+        return False
+    if incumbent.stems is None:
+        return alternative.stems is None
+    return (alternative.stems is not None and alternative.stems.source == incumbent.stems.source and all(
+        getattr(alternative.stems, name) <= getattr(incumbent.stems, name)
+        for name in ("vocal_overlap", "low_end_overlap", "drums_to_bass_gap")
+    ))
 
 
 def song_key(track):
@@ -388,7 +412,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                 break
         return kept
 
-    def options(context):
+    def ranked_options(context):
         previous = context.previous
         center = set_tempo(context)
         ranked = []
@@ -412,19 +436,28 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
             if track.duration_seconds is not None:
                 lead = min(lead, int(track.duration_seconds))
             stems = pairs.get((previous.ref, track.ref)) if previous else None
+            if previous and contributors_by_ref and shared_contributors(contributors_by_ref, previous.ref, track.ref):
+                reasons += (CONTRIBUTOR_EDGE_REPEAT,)
             ranked.append((unknown, score, Selection(track, context.offset, lead, reasons, stems)))
         ranked.sort(key=lambda row: (row[0], -row[1], row[2].recording.ref))
+        return ranked
 
-        def can_continue(choice):
-            row = choice[2]
-            return (context.offset + row.proposed_lead_seconds >= brief.duration_seconds
-                    or has_successor(row.recording, context.used_songs | {identities[row.recording.ref]}))
+    def can_continue(context, row):
+        return (context.offset + row.proposed_lead_seconds >= brief.duration_seconds
+                or has_successor(row.recording, context.used_songs | {identities[row.recording.ref]}))
 
-        return beam_cut(ranked, can_continue)
+    def options(context, ranked=None):
+        if ranked is None:
+            ranked = ranked_options(context)
+        return beam_cut(ranked, lambda choice: can_continue(context, choice[2]))
 
-    def continuation(context, horizon):
+    def advance(context, row):
+        ref = row.recording.ref
+        return context.append(row, identities[ref], artists_by_ref[ref], contributors_by_ref.get(ref, ()))
+
+    def continuation(context, horizon, ranked=None):
         if horizon == 1:
-            return tuple(row for _, _, row in options(context)[:1])
+            return tuple(row for _, _, row in options(context, ranked)[:1])
         # Keep a few alternative sequences open before committing the first
         # track. Prefer coverage, known tempo and total musical fit. An
         # in-family recording tag contributes two points, less than a
@@ -433,13 +466,11 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         for depth in range(horizon):
             expanded = []
             for tail, sequence, unknowns, score in beam:
-                choices = options(tail) if tail.offset < brief.duration_seconds else ()
+                choices = options(tail, ranked if depth == 0 else None) if tail.offset < brief.duration_seconds else ()
                 if not choices:
                     expanded.append((tail, sequence, unknowns, score))
                 for unknown, local_score, row in choices:
-                    ref = row.recording.ref
-                    expanded.append((tail.append(row, identities[ref], artists_by_ref[ref],
-                                                 contributors_by_ref.get(ref, ())),
+                    expanded.append((advance(tail, row),
                                      (*sequence, row), (*unknowns, unknown), score + local_score))
             def priority(node):
                 tail, sequence, unknowns, score = node
@@ -456,17 +487,47 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                                     and has_successor(node[0].previous, node[0].used_songs)))
         return beam[0][1]
 
+    def diverse_continuation(context, horizon):
+        outgoing = context.previous
+        if outgoing is None or outgoing.ref not in contributors_by_ref:
+            return continuation(context, horizon)
+        ranked = ranked_options(context)
+        ordinary = continuation(context, horizon, ranked)
+        if not ordinary or CONTRIBUTOR_EDGE_REPEAT not in ordinary[0].reasons or anchor in ordinary[0].recording.credits:
+            return ordinary
+        incumbent = ordinary[0]
+        frontier = ranked[:2 * SEQUENCE_WIDTH]
+        original_unknown, original_score, _ = next(choice for choice in frontier if choice[2] == incumbent)
+        for unknown, score, alternate in frontier:
+            if (unknown != original_unknown or original_score-score >= CONTRIBUTOR_COMPARABLE_SCORE_GAP
+                    or not has_contributor_diversity(contributors_by_ref, outgoing.ref, incumbent.recording.ref,
+                                                     alternate.recording.ref)
+                    or not _comparable_contributor_mix(outgoing, incumbent, alternate)
+                    or not can_continue(context, alternate)):
+                continue
+            advanced = advance(context, alternate)
+            # Preserve the original beam result and give one comparable
+            # challenger the same bounded lookahead. It must cover the same
+            # amount of the brief to displace the viable ordinary sequence.
+            suffix = (continuation(advanced, horizon-1)
+                      if horizon > 1 and advanced.offset < brief.duration_seconds else ())
+            end = suffix[-1] if suffix else alternate
+            ordinary_end = ordinary[-1]
+            if end.offset_seconds + end.proposed_lead_seconds < ordinary_end.offset_seconds + ordinary_end.proposed_lead_seconds:
+                return ordinary
+            return (replace(alternate, reasons=(*alternate.reasons, CONTRIBUTOR_EDGE_DIVERSE)), *suffix)
+        return ordinary
+
     while state.offset < brief.duration_seconds:
         if max_new_tracks is not None and len(selected) - initial_size >= max_new_tracks:
             break
         horizon = 1 if not selected and max_new_tracks == 1 else sequence_horizon
-        sequence = continuation(state, horizon)
+        sequence = diverse_continuation(state, horizon)
         if not sequence:
             break
         row = sequence[0]
         selected.append(row)
-        ref = row.recording.ref
-        state = state.append(row, identities[ref], artists_by_ref[ref], contributors_by_ref.get(ref, ()))
+        state = advance(state, row)
     return SetProposal(
         brief, tuple(selected), brief.duration_seconds - state.offset, direction,
         opening_policy=prefix.opening_policy if initial_size else (

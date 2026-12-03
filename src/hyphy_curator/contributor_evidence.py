@@ -36,3 +36,22 @@ def read_contributor_evidence(payload) -> ContributorEvidence:
                 and row.get("contributor_id") == contributor):
             credits.setdefault(("beatport", edition), set()).add(("beatport", contributor, role))
     return {ref: frozenset(contributors) for ref, contributors in credits.items()}
+
+
+def shared_contributors(evidence: ContributorEvidence, outgoing: RecordingRef, incoming: RecordingRef):
+    """Return exact source-role intersections, with unknown credits left unknown."""
+    return evidence.get(outgoing, frozenset()) & evidence.get(incoming, frozenset())
+
+
+def has_contributor_diversity(evidence: ContributorEvidence, outgoing: RecordingRef,
+                              incumbent: RecordingRef, alternative: RecordingRef) -> bool:
+    """An alternate corroborates different credits in every role at issue.
+
+    Consumers must establish that both transitions are feasible and musically
+    comparable. This checks the same role only. A different remixer's credit
+    gives no evidence about the producer. Uncredited alternatives are unknown.
+    """
+    repeated = shared_contributors(evidence, outgoing, incumbent)
+    roles = {(source, role) for source, _, role in evidence.get(alternative, ())}
+    return (bool(repeated) and not shared_contributors(evidence, outgoing, alternative)
+            and all((source, role) in roles for source, _, role in repeated))
