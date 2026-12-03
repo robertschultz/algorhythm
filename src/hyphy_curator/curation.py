@@ -9,6 +9,7 @@ from statistics import median
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, Chart, Recording, normalized
 from hyphy_curator._vendor.hyphy_providers.sources import credits as split_catalog_credits
+from hyphy_curator.contributor_evidence import ContributorEvidence
 from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, TransitionRef
 
 
@@ -62,6 +63,8 @@ ARTIST_SHARE_MIN_TRACKS = 6
 ARTIST_SHARE_TARGET = .20
 ARTIST_SHARE_WEIGHT = 20
 ARTIST_SHARE_MAX_PENALTY = 6
+CONTRIBUTOR_APPEARANCE_PENALTY = .35
+CONTRIBUTOR_MAX_PENALTY = 1.5
 
 
 @dataclass(frozen=True)
@@ -75,8 +78,9 @@ class _PlanState:
     tempo_total: float = 0
     tempo_duration: int = 0
     track_count: int = 0
+    contributor_counts: Counter | None = None
 
-    def append(self, selection, identity, credits):
+    def append(self, selection, identity, credits, contributors):
         track, lead = selection.recording, selection.proposed_lead_seconds
         last, pulse = self.last_known_bpm, self.pulse_reference
         total, duration = self.tempo_total, self.tempo_duration
@@ -84,8 +88,12 @@ class _PlanState:
             pulse = pulse if valid_bpm(pulse) else track.bpm
             _, _, factor = tempo_fit(pulse, track.bpm)
             last, total, duration = track.bpm, total + track.bpm * factor * lead, duration + lead
+        contributor_counts = self.contributor_counts
+        if contributors:
+            contributor_counts = (contributor_counts or Counter()) + Counter(contributors)
         return _PlanState(track, selection.offset_seconds + lead, self.counts + Counter(credits),
-                          self.used_songs | {identity}, last, pulse, total, duration, self.track_count + 1)
+                          self.used_songs | {identity}, last, pulse, total, duration, self.track_count + 1,
+                          contributor_counts)
 
 
 def genre_label(value):
@@ -192,6 +200,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
            prepared_openers: dict[tuple[str, str], int] | None = None,
            prefix: SetProposal | None = None, max_new_tracks: int | None = None,
            stem_evidence: dict[TransitionRef, StemFit] | None = None,
+           contributor_evidence: ContributorEvidence | None = None,
            sequence_horizon: int = SEQUENCE_HORIZON,
            playback_feedback: PlaybackFeedback | None = None) -> SetProposal:
     """Propose a suffix for the supplied prefix using current playback constraints."""
@@ -273,9 +282,11 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
     selected = list(prefix.selections) if prefix else []
     initial_size = len(selected)
     pairs = stem_evidence or {}
+    contributors_by_ref = contributor_evidence or {}
     state = _PlanState(None, 0, Counter(), frozenset(), pulse_reference=direction.target_bpm)
     for row in selected:
-        state = state.append(row, song_key(row.recording), rotation_credits(row.recording))
+        state = state.append(row, song_key(row.recording), rotation_credits(row.recording),
+                             contributors_by_ref.get(row.recording.ref, ()))
     identities = {track.ref: song_key(track) for track in eligible}
     artists_by_ref = {track.ref: rotation_credits(track) for track in (*eligible, *(row.recording for row in selected))}
     eligible = [track for track in eligible if identities[track.ref] not in state.used_songs]
@@ -352,6 +363,12 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if concentration := artist_concentration_penalty(context.counts, artists, context.track_count):
             score -= concentration
             evidence.append("artist is already prominent across this set")
+        if context.contributor_counts:
+            appearances = max((context.contributor_counts[credit] for credit in contributors_by_ref.get(track.ref, ())),
+                              default=0)
+            if appearances:
+                score -= min(CONTRIBUTOR_MAX_PENALTY, CONTRIBUTOR_APPEARANCE_PENALTY * appearances)
+                evidence.append("sourced producer or remixer already appears in this set")
         return score, tuple(evidence)
 
     def has_successor(track, used):
@@ -421,7 +438,8 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
                     expanded.append((tail, sequence, unknowns, score))
                 for unknown, local_score, row in choices:
                     ref = row.recording.ref
-                    expanded.append((tail.append(row, identities[ref], artists_by_ref[ref]),
+                    expanded.append((tail.append(row, identities[ref], artists_by_ref[ref],
+                                                 contributors_by_ref.get(ref, ())),
                                      (*sequence, row), (*unknowns, unknown), score + local_score))
             def priority(node):
                 tail, sequence, unknowns, score = node
@@ -448,7 +466,7 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         row = sequence[0]
         selected.append(row)
         ref = row.recording.ref
-        state = state.append(row, identities[ref], artists_by_ref[ref])
+        state = state.append(row, identities[ref], artists_by_ref[ref], contributors_by_ref.get(ref, ()))
     return SetProposal(
         brief, tuple(selected), brief.duration_seconds - state.offset, direction,
         opening_policy=prefix.opening_policy if initial_size else (

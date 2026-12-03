@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
 from hyphy_curator._vendor.hyphy_providers.catalog import ArtistRadio, CatalogSearchResult, CatalogSearchSource, Chart, Recording, normalized
+from hyphy_curator.contributor_evidence import ContributorEvidence
 from hyphy_curator.curation import RELEASE_TAG_FALLBACK, SetBrief, SetProposal, curate, genre_label, mixed_cut
 from hyphy_curator.transition_evidence import PlaybackFeedback, StemFit, TransitionRef
 
@@ -28,6 +29,7 @@ class RollingCurator:
     def top_up(self, as_of: datetime, *, prefix: SetProposal | None = None, started_tracks: int = 0,
                refill_when_queued: int = 2, target_queued: int = 6, search_budget: int = 3,
                prepared_openers: dict[tuple[str, str], int] | None = None,
+               contributor_evidence: ContributorEvidence | None = None,
                playback_feedback: PlaybackFeedback | None = None):
         """Refill when the consumer's upcoming queue reaches its low watermark."""
         planned = len(prefix.selections) if prefix else 0
@@ -40,12 +42,14 @@ class RollingCurator:
             return prefix, ()
         return self.refill(as_of, prefix=prefix, max_new_tracks=target_queued - upcoming,
                            search_budget=search_budget, prepared_openers=prepared_openers,
+                           contributor_evidence=contributor_evidence,
                            playback_feedback=playback_feedback)
 
     def refill(self, as_of: datetime, *, prefix: SetProposal | None = None,
                max_new_tracks: int = 4, search_budget: int = 3, results_per_search: int = 20,
                prepared_openers: dict[tuple[str, str], int] | None = None,
                excluded_queries: frozenset[str] = frozenset(),
+               contributor_evidence: ContributorEvidence | None = None,
                playback_feedback: PlaybackFeedback | None = None):
         """Fill new slots. The consumer supplies only the prefix it will preserve."""
         if not 0 <= search_budget <= 10 or not 1 <= results_per_search <= 30:
@@ -57,7 +61,8 @@ class RollingCurator:
             return curate(self.brief, as_of=as_of, radio=self.radio, charts=self.charts,
                           candidates=records, prefix=prefix,
                           max_new_tracks=max_new_tracks, prepared_openers=prepared_openers,
-                          stem_evidence=self.stem_evidence, playback_feedback=playback_feedback)
+                          stem_evidence=self.stem_evidence, contributor_evidence=contributor_evidence,
+                          playback_feedback=playback_feedback)
 
         draft = plan()
         existing = len(prefix.selections) if prefix else 0

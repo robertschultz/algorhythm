@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 from hyphy_curator.checkpoint import read_checkpoint, recording, write_checkpoint
+from hyphy_curator.contributor_evidence import read_contributor_evidence
 from hyphy_curator.curation import SetBrief, curate
 from hyphy_curator.evaluation import compare_proposals, evaluate_proposal
 from hyphy_curator.musicbrainz import resolve_artist
@@ -56,6 +57,7 @@ def main():
     plan.add_argument("--catalog", type=Path, help="JSON array of normalized recording metadata")
     plan.add_argument("--prepared-openers", type=Path, help="Consumer-approved opener IDs and lead windows")
     plan.add_argument("--transition-evidence", type=Path, help="Measured overlap evidence for exact recording pairs")
+    plan.add_argument("--contributor-evidence", type=Path, help="Sourced producer and remixer credits for exact editions")
     plan.add_argument("--rolling", action="store_true", help="Refill in batches with public catalog discovery")
     plan.add_argument("--max-search-requests", type=int, default=18, help="Total catalog search budget for this run")
     plan.add_argument("--checkpoint", type=Path, help="Save or resume a local rolling checkpoint")
@@ -89,6 +91,8 @@ def main():
                 candidates = tuple(recording(row) for row in json.loads(args.catalog.read_bytes())) if args.catalog else ()
                 openers = read_prepared_openers(args.prepared_openers) if args.prepared_openers else None
                 stems = read_stem_evidence(json.loads(args.transition_evidence.read_bytes())) if args.transition_evidence else {}
+                contributors = (read_contributor_evidence(json.loads(args.contributor_evidence.read_bytes()))
+                                if args.contributor_evidence else None)
                 if not restoring:
                     radio = ListenBrainzRadio().radio(args.artist_id or resolve_artist(artist), artist, now)
                     charts = tuple(chart_adapters[name]().chart(now) for name in dict.fromkeys(args.chart))
@@ -112,6 +116,7 @@ def main():
                         remaining = max(0, args.max_search_requests - len(discovery_log))
                         output, attempts = engine.refill(
                             now, prefix=output, search_budget=min(3, remaining), prepared_openers=openers,
+                            contributor_evidence=contributors,
                         )
                         discovery_log.extend(attempts)
                         if args.checkpoint:
@@ -121,7 +126,7 @@ def main():
                             break
                 else:
                     output = curate(brief, as_of=now, radio=radio, charts=charts, candidates=candidates,
-                                    prepared_openers=openers, stem_evidence=stems)
+                                    prepared_openers=openers, stem_evidence=stems, contributor_evidence=contributors)
     except (OSError, URLError, TimeoutError, KeyError, TypeError, ValueError) as exc:
         parser.exit(2, f"Hyphy Curator: {exc}\n")
     serial = asdict(output)
