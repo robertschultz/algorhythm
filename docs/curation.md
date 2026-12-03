@@ -8,6 +8,29 @@ The scorecard uses the evaluator's expected genres and reports missing genre and
 
 Playback consumers can supply measured pairwise overlap data with `--transition-evidence`. Version 1 accepts a `pairs` array. Each row has `outgoing` and `incoming` provider references, and `stems` containing `source`, `vocal_overlap`, `low_end_overlap`, and `drums_to_bass_gap`. The playback engine still verifies the final cue pair.
 
+## Contributor credits
+
+Use `--contributor-evidence credits.json` to give Curator exact producer and remixer credits. This example uses the remixer credit on the 2022 Beatport edition of “Coma Cat.” [Beatport track](https://www.beatport.com/track/coma-cat/16924339) · [Beatport artist profile](https://www.beatport.com/artist/purple-disco-machine/130259)
+
+```json
+{
+  "schema_version": 1,
+  "credits": [{
+    "source": "beatport",
+    "recording_id": "16924339",
+    "source_url": "https://www.beatport.com/track/coma-cat/16924339",
+    "role": "remixer",
+    "credit_field": "remixers",
+    "contributor_id": "130259",
+    "profile_url": "https://www.beatport.com/artist/purple-disco-machine/130259"
+  }]
+}
+```
+
+Supply explicit credits observed for that edition. V1 accepts Beatport track and profile links with matching IDs, and roles `remixer` from `remixers` or `producer` from `producers`. Curator reads the local file without fetching source pages. It ignores incomplete or mismatched credits and counts repeated copies of the same credit once.
+
+Curator lightly discounts candidates with a known producer or remixer who already appears in the set. These credits stay separate from the performing artists used for explicit requests. For a rolling checkpoint, supply the evidence file again when resuming so Curator can apply it to the full saved prefix.
+
 ## Rolling queue
 
 `hyphy-curator plan "play Forrest Frank" --catalog catalog.json --rolling` builds a set in small batches. Playback consumers can call `RollingCurator.top_up` on a background worker after each track start. By default it refills when two upcoming tracks remain and aims for six. It preserves the supplied played and queued selections and uses them all for duplicate prevention, artist exposure, and catalog expansion. When direct artist searches run thin, it can follow co-credits on recordings in the set's genres. Search receipts include the shared credit and source recording. Search providers implement `CatalogSearchSource`. The included iTunes adapter returns metadata leads with provider IDs for the playback consumer to resolve and prepare.
