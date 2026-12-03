@@ -58,6 +58,10 @@ SEQUENCE_HORIZON = 3
 SEQUENCE_WIDTH = 8
 RELEASE_GROUP_TAG = "listenbrainz:release-group"
 RELEASE_TAG_FALLBACK = "genre supported only by a ListenBrainz release-group tag"
+ARTIST_SHARE_MIN_TRACKS = 6
+ARTIST_SHARE_TARGET = .20
+ARTIST_SHARE_WEIGHT = 20
+ARTIST_SHARE_MAX_PENALTY = 6
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,7 @@ class _PlanState:
     pulse_reference: float | None = None
     tempo_total: float = 0
     tempo_duration: int = 0
+    track_count: int = 0
 
     def append(self, selection, identity, credits):
         track, lead = selection.recording, selection.proposed_lead_seconds
@@ -80,7 +85,7 @@ class _PlanState:
             _, _, factor = tempo_fit(pulse, track.bpm)
             last, total, duration = track.bpm, total + track.bpm * factor * lead, duration + lead
         return _PlanState(track, selection.offset_seconds + lead, self.counts + Counter(credits),
-                          self.used_songs | {identity}, last, pulse, total, duration)
+                          self.used_songs | {identity}, last, pulse, total, duration, self.track_count + 1)
 
 
 def genre_label(value):
@@ -131,6 +136,15 @@ def rotation_credits(track):
     if len(track.artists) == 1:
         credits |= frozenset(normalized(name) for name in split_catalog_credits(track.artists[0]))
     return credits - {""}
+
+
+def artist_concentration_penalty(counts, credits, track_count):
+    """Discount an overrepresented credit without excluding its recording."""
+    if track_count < ARTIST_SHARE_MIN_TRACKS:
+        return 0.0
+    appearances = max((counts.get(name, 0) for name in credits), default=0)
+    projected_share = (appearances + 1) / (track_count + 1)
+    return min(ARTIST_SHARE_MAX_PENALTY, max(0., projected_share - ARTIST_SHARE_TARGET) * ARTIST_SHARE_WEIGHT)
 
 
 def mixed_cut(track):
@@ -333,7 +347,11 @@ def curate(brief: SetBrief, *, as_of: datetime, radio: ArtistRadio,
         if stem_fit is not None:
             score -= stem_fit.adjustment
             evidence.append("catalog pair has measured vocal and bass overlap evidence")
-        score -= max((context.counts[name] for name in artists_by_ref[track.ref]), default=0) * 1.5
+        artists = artists_by_ref[track.ref]
+        score -= max((context.counts[name] for name in artists), default=0) * 1.5
+        if concentration := artist_concentration_penalty(context.counts, artists, context.track_count):
+            score -= concentration
+            evidence.append("artist is already prominent across this set")
         return score, tuple(evidence)
 
     def has_successor(track, used):

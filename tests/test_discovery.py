@@ -16,6 +16,35 @@ from catalog_fixtures import NOW, SEED_ID, song
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_refill_prefers_a_new_credit_over_an_artist_concentrated_earlier_in_the_set(self):
+        genre, bpm = "disco", 125
+        repeated = "Familiar Artist"
+        played = tuple(song(f"played-{index}", repeated if index in (1, 3, 5, 7) else f"Artist {index}",
+                            genre, bpm, camelot="4A") for index in range(14))
+        popular = song("popular", repeated, genre, bpm, camelot="4A")
+        fresh = song("fresh", "New Credit", genre, bpm)
+        brief = SetBrief(played[0].artists[0], (len(played) + 1) * 150, 150, (genre,), bpm)
+        radio = ArtistRadio(SEED_ID, brief.artist, NOW, "", (popular,), (("frequent", repeated),),
+                            ((popular.recording_id, 10_000_000),))
+        curator = RollingCurator(brief, radio, None, catalog={fresh.ref: fresh})
+        prefix = SetProposal(brief, tuple(Selection(track, index * 150, 150, ()) for index, track in enumerate(played)),
+                             150, SetDirection("requested", (genre,), bpm))
+
+        recent_only = replace(prefix, selections=prefix.selections[-4:])
+        recent_plan, _ = curator.refill(NOW, prefix=recent_only, max_new_tracks=1, search_budget=0)
+        self.assertEqual(recent_plan.selections[-1].recording, popular)
+
+        plan, attempts = curator.refill(NOW, prefix=prefix, max_new_tracks=1, search_budget=0)
+        self.assertEqual(plan.selections[:-1], prefix.selections)
+        self.assertEqual(plan.selections[-1].recording, fresh)
+        self.assertEqual(attempts, ())
+
+        curator.catalog.clear()
+        fallback, attempts = curator.refill(NOW, prefix=prefix, max_new_tracks=1, search_budget=0)
+        self.assertEqual(fallback.selections[-1].recording, popular)
+        self.assertIn("artist is already prominent across this set", fallback.selections[-1].reasons)
+        self.assertEqual(attempts, ())
+
     def test_sequence_lookahead_avoids_a_chart_lead_that_strands_the_set(self):
         opener = song("opener", "Seed")
         popular = Recording("fixture", "popular", "Popular collaboration",
